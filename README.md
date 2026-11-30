@@ -3,6 +3,7 @@
 Shows the track playing in Apple Music or Spotify on your Mac in:
 
 - **Slack status**: `:notes: Song — Artist` (🎶)
+- **Slack profile photo**: sets your profile pic to the current song's album artwork, reverting to your original photo when the music stops
 - **GitHub status**: the same, on your profile, PRs and hovercards
 - **Your menu bar**: instant. Click it for a **mini player** with artwork, play/pause/skip and optional **synced lyrics**
 - **Your terminal**: `./lyrics.py`, big, high-contrast lyrics that fill gold as they're sung
@@ -32,10 +33,11 @@ The background jobs run copies installed in `~/Library/Application Support/now-p
 ### Choose outputs
 
 ```bash
-./install.sh enable github     # uses the GitHub CLI; grants it the `user` scope once
-./install.sh enable slack      # needs your own Slack app (see below); signs you in
-./install.sh disable slack     # e.g. while the Slack app is waiting for approval
-./install.sh enable slack-tab  # Slack via a Chrome tab, no app approval needed (see below)
+./install.sh enable github       # uses the GitHub CLI; grants it the `user` scope once
+./install.sh enable slack        # needs your own Slack app (see below); signs you in
+./install.sh disable slack       # e.g. while the Slack app is waiting for approval
+./install.sh enable slack-tab    # Slack via a Chrome tab, no app approval needed (see below)
+./install.sh enable slack-photo  # show the current album cover as your Slack profile pic
 ```
 
 ### Set up the Slack app
@@ -65,6 +67,23 @@ It needs:
 It never launches Chrome. If Chrome is closed or the tab is missing, it skips Slack and notifies you once. If Chrome is signed in to more than one Slack workspace, pick one with `now_playing.py slack-app --team TEAM_ID`.
 
 Check that your workspace's policies allow this before you turn it on.
+
+### Album artwork as your Slack profile photo (`slack-photo`)
+
+```bash
+./install.sh enable slack-photo
+```
+
+Backs up your current Slack profile photo, replaces it with the playing song's album artwork, and restores your original photo shortly after the music stops. Works with either `slack` or `slack-tab` (no extra Slack app scopes needed), and only uploads when the album cover actually changes.
+
+By default it restores whatever profile photo you already had in Slack (and notices if you change it while idle). You can also pin a specific fallback photo from disk or reset:
+
+```bash
+./install.sh photo ~/Pictures/me.jpg      # pin a specific fallback photo to restore when idle
+./install.sh photo reset                  # go back to backing up your current Slack profile photo
+```
+
+You can also toggle **Album Art as Slack Photo** from the 🎶 menu bar menu.
 
 ### Overwrite your own statuses
 
@@ -117,7 +136,7 @@ Running it is your opt-in to lyrics lookups (same LRCLIB source and cache as the
 
 **Album artwork:** Music only provides artwork for songs in your library that include it. For streamed songs, the app looks up the album cover with Apple's public iTunes Search API, which sends the artist and album name.
 
-**Slack:** the **Now Playing** app asks for `users.profile:read`, to avoid overwriting a status you set, and `users.profile:write`, to set and clear your status. It has no bot user and can't read messages, channels or files. Each person signs in separately, so their token only works on their own profile.
+**Slack:** the **Now Playing** app asks for `users.profile:read`, to avoid overwriting a status you set (and to back up your profile photo when `slack-photo` is on), and `users.profile:write`, to set and clear your status and profile photo. It has no bot user and can't read messages, channels or files. Each person signs in separately, so their token only works on their own profile.
 
 **Slack via Chrome tab:** it reads and sets only your own status (`users.profile.get` / `users.profile.set`) from inside your Slack tab. Only the status fields come back to the script.
 

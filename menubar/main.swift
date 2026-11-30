@@ -120,6 +120,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let lyrics = item("Show Lyrics", #selector(toggleLyrics), "")
         lyrics.state = model.lyricsEnabled ? .on : .off
         menu.addItem(lyrics)
+        let slackPhoto = item("Album Art as Slack Photo", #selector(toggleSlackPhoto), "")
+        let slackPhotoOn = (readJSON(configURL)["outputs"] as? [String] ?? []).contains("slack-photo")
+        slackPhoto.state = slackPhotoOn ? .on : .off
+        menu.addItem(slackPhoto)
         menu.addItem(item("Pop Out Lyrics", #selector(popOutLyrics), "o"))
         menu.addItem(item("Sync Status Now", #selector(syncNow), "s"))
         menu.addItem(item("Open Log", #selector(openLog), "l"))
@@ -134,6 +138,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func toggleLyrics() { model.lyricsEnabled.toggle() }
+    @objc private func toggleSlackPhoto() {
+        let cur = (readJSON(configURL)["outputs"] as? [String] ?? []).contains("slack-photo")
+        model.setSlackPhoto(!cur)
+    }
     @objc private func syncNow() { model.syncNow() }
     @objc private func openLog() { model.openLog() }
 

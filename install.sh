@@ -2,9 +2,10 @@
 # Now Playing installer.
 #   ./install.sh                  install/reload the sync agent + menu bar app (signs in to Slack if enabled)
 #   ./install.sh login            sign in to Slack again (e.g. after your token expires)
-#   ./install.sh enable  github   turn an output on  (slack | slack-tab | github)
-#   ./install.sh disable slack    turn an output off (clears the status it set)
-#   ./install.sh uninstall        clear statuses, sign out, and remove everything
+#   ./install.sh enable  github   turn an output on  (slack | slack-tab | slack-photo | github)
+#   ./install.sh disable slack    turn an output off (clears the status/photo it set)
+#   ./install.sh photo   [args]   set a custom fallback photo or reset for slack-photo
+#   ./install.sh uninstall        clear statuses/photo, sign out, and remove everything
 set -euo pipefail
 
 DIR="${0:A:h}"
@@ -57,7 +58,7 @@ case "${1:-install}" in
     exec "$PY" "$SCRIPT" login
     ;;
   enable|disable)
-    [[ $# -eq 2 ]] || { echo "usage: $0 $1 slack|slack-tab|github" >&2; exit 2; }
+    [[ $# -eq 2 ]] || { echo "usage: $0 $1 slack|slack-tab|slack-photo|github" >&2; exit 2; }
     if [[ $1 == enable && $2 == github ]]; then
       command -v gh >/dev/null || { echo "Install the GitHub CLI first: brew install gh" >&2; exit 1; }
       if ! gh auth status -h github.com 2>/dev/null | grep -q "'user'"; then
@@ -67,24 +68,32 @@ case "${1:-install}" in
     fi
     if [[ $1 == enable && $2 == slack ]] && ! security find-generic-password -s now-playing-slack >/dev/null 2>&1; then
       "$PY" "$SCRIPT" login
+    elif [[ $1 == enable && $2 == slack-photo ]] && ! "$PY" "$SCRIPT" outputs | grep -q "slack-tab" \
+         && ! security find-generic-password -s now-playing-slack >/dev/null 2>&1 \
+         && grep -q '"client_id"' "$INSTALL_DIR/config.json" 2>/dev/null; then
+      "$PY" "$SCRIPT" login
     fi
     "$PY" "$SCRIPT" "$1" "$2"
     launchctl kickstart "gui/$UID/$SYNC_LABEL" 2>/dev/null || true
     exit 0
     ;;
+  photo|avatar)
+    shift
+    exec "$PY" "$SCRIPT" photo "$@"
+    ;;
   uninstall)
     unload "$BAR_LABEL"; unload "$SYNC_LABEL"
     rm -f "$AGENTS/$BAR_LABEL.plist" "$AGENTS/$SYNC_LABEL.plist"
-    for out in slack slack-tab github; do "$PY" "$SCRIPT" disable "$out" >/dev/null; done
+    for out in slack slack-tab slack-photo github; do "$PY" "$SCRIPT" disable "$out" >/dev/null; done
     "$PY" "$SCRIPT" logout
-    rm -f "${INSTALL_DIR:?}/now_playing.py"
+    rm -f "${INSTALL_DIR:?}/now_playing.py" "${INSTALL_DIR:?}"/avatar-*.jpg
     rm -rf "${INSTALL_DIR:?}/NowPlaying.app"
     echo "Uninstalled."
     exit 0
     ;;
   install) ;;
   *)
-    sed -n '2,7p' "$0" | sed 's/^# //' >&2
+    sed -n '2,8p' "$0" | sed 's/^# //' >&2
     exit 2
     ;;
 esac

@@ -8,9 +8,11 @@ Usage:
     now_playing.py login           Sign in with Slack (opens browser) and store your token in Keychain
     now_playing.py logout          Clear your Slack status and remove your token from Keychain
     now_playing.py outputs         Show which outputs are enabled
-    now_playing.py enable NAME     Enable an output (slack, slack-tab, github)
-    now_playing.py disable NAME    Disable an output (clears the status it set)
+    now_playing.py enable NAME     Enable an output (slack, slack-tab, slack-photo, github)
+    now_playing.py disable NAME    Disable an output (clears the status/photo it set)
     now_playing.py overwrite on|off   Replace a status you set while music plays, restoring it after
+    now_playing.py photo [IMAGE|reset]
+                                   Set a custom fallback photo for slack-photo, or reset to your Slack photo
 
 Stdlib only, Python 3.9+ (the system /usr/bin/python3 is fine).
 """
@@ -24,6 +26,7 @@ import os
 import secrets
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -39,9 +42,13 @@ USER_SCOPES = "users.profile:read,users.profile:write"
 
 EMOJI = ":notes:"  # 🎶
 EXPIRE_SECONDS = 10 * 60  # statuses self-clear if this Mac sleeps / script stops
+PHOTO_IDLE_GRACE = 18     # wait briefly on pause before restoring your original Slack photo
 SUPPORT_DIR = os.path.expanduser("~/Library/Application Support/now-playing")
+CACHE_DIR = os.path.expanduser("~/Library/Caches/now-playing")
+ARTWORK_CACHE_DIR = os.path.join(CACHE_DIR, "artwork")
 STATE_FILE = os.path.join(SUPPORT_DIR, "state.json")    # also read by the menu bar app
 CONFIG_FILE = os.path.join(SUPPORT_DIR, "config.json")
+AVATAR_ORIG = os.path.join(SUPPORT_DIR, "avatar-original.jpg")
 KEYCHAIN_SERVICE = "now-playing-slack"
 PLAYERS = ["Music", "Spotify"]
 GH_PATHS = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"]
@@ -97,10 +104,35 @@ def enabled_outputs():
     return read_json(CONFIG_FILE, {}).get("outputs", DEFAULT_OUTPUTS)
 
 
-# --- Now playing ---------------------------------------------------------------------------
+# --- Now playing & artwork -----------------------------------------------------------------
 
-def now_playing():
-    """Return 'Title — Artist' for the first player that is actively playing, else None."""
+MUSIC_ART_SCRIPT = '''
+on run argv
+    tell application "Music"
+        try
+            set d to raw data of artwork 1 of current track
+        on error
+            return "NONE"
+        end try
+    end tell
+    set f to open for access POSIX file (item 1 of argv) with write permission
+    try
+        set eof f to 0
+        write d to f
+        close access f
+    on error err
+        try
+            close access f
+        end try
+        error err
+    end try
+    return "OK"
+end run
+'''
+
+
+def current_track():
+    """Return {'player', 'title', 'artist', 'album', 'label'} for the active player, else None."""
     for app in PLAYERS:
         # Skip players that aren't running: we never launch them, and AppleScript can't even
         # compile `tell application "Spotify"` on a Mac without Spotify installed.
@@ -110,7 +142,7 @@ def now_playing():
         if application "{app}" is running then
             tell application "{app}"
                 if player state is playing then
-                    return (name of current track) & "\\n" & (artist of current track)
+                    return (name of current track) & "\\n" & (artist of current track) & "\\n" & (album of current track)
                 end if
             end tell
         end if
@@ -122,9 +154,174 @@ def now_playing():
             log(f"{app}: {e}")
             continue
         if out:
-            title, _, artist = out.partition("\n")
-            return f"{title} — {artist}" if artist else title
+            parts = (out.split("\n", 2) + ["", ""])[:3]
+            title, artist, album = parts[0], parts[1], parts[2]
+            return {
+                "player": app,
+                "title": title,
+                "artist": artist,
+                "album": album,
+                "label": f"{title} — {artist}" if artist else title,
+            }
     return None
+
+
+def now_playing():
+    """Return 'Title — Artist' for the first player that is actively playing, else None."""
+    t = current_track()
+    return t["label"] if t else None
+
+
+def artwork_cache_dir():
+    for d in (ARTWORK_CACHE_DIR, "/tmp/now-playing-artwork"):
+        try:
+            os.makedirs(d, exist_ok=True)
+            return d
+        except OSError:
+            continue
+    return None
+
+
+def http_get_bytes(url, headers=None):
+    req = urllib.request.Request(url, headers={"User-Agent": "now-playing/1.0", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return resp.read()
+
+
+def itunes_artwork(artist, album, title):
+    """Public iTunes Search API fallback for streamed Apple Music tracks (matches Players.swift)."""
+    cdir = artwork_cache_dir()
+    key = hashlib.sha256(f"itunes\n{artist}\n{album or title}".lower().encode()).hexdigest()
+    hit_path = os.path.join(cdir, f"{key}.img") if cdir else None
+    miss_path = os.path.join(cdir, f"{key}.miss") if cdir else None
+    if hit_path and os.path.exists(hit_path):
+        with open(hit_path, "rb") as f:
+            return f.read()
+    if miss_path and os.path.exists(miss_path) and time.time() - os.path.getmtime(miss_path) < 86400:
+        return None
+
+    by_album = bool(album)
+    q = urllib.parse.urlencode({
+        "term": f"{artist} {album if by_album else title}".strip(),
+        "entity": "album" if by_album else "song",
+        "limit": "5",
+    })
+    try:
+        raw = http_get_bytes(f"https://itunes.apple.com/search?{q}")
+        results = json.loads(raw).get("results") or []
+    except Exception as e:
+        log(f"iTunes artwork lookup failed: {e}")
+        return None
+
+    match = next((r for r in results if (r.get("collectionName") or "").lower() == album.lower()), None)
+    match = match or (results[0] if results else None)
+    small = (match or {}).get("artworkUrl100")
+    if not small:
+        if miss_path:
+            try:
+                open(miss_path, "wb").close()
+            except OSError:
+                pass
+        return None
+
+    for size in ("1000x1000bb", "600x600bb"):
+        try:
+            data = http_get_bytes(small.replace("100x100bb", size))
+            if data:
+                if hit_path:
+                    try:
+                        with open(hit_path, "wb") as f:
+                            f.write(data)
+                    except OSError:
+                        pass
+                return data
+        except Exception:
+            continue
+    return None
+
+
+def track_artwork(track):
+    """Return raw image bytes for `track`'s album cover, or None if unavailable."""
+    player = track["player"]
+    if subprocess.run(["pgrep", "-xq", player]).returncode != 0:
+        return None
+    if player == "Spotify":
+        try:
+            url = osascript('if application "Spotify" is running then tell application "Spotify" to return artwork url of current track')
+        except RuntimeError:
+            url = ""
+        if not url:
+            return None
+        cdir = artwork_cache_dir()
+        key = hashlib.sha256(url.encode()).hexdigest()
+        cached = os.path.join(cdir, f"{key}.img") if cdir else None
+        if cached and os.path.exists(cached):
+            with open(cached, "rb") as f:
+                return f.read()
+        data = http_get_bytes(url)
+        if cached and data:
+            try:
+                with open(cached, "wb") as f:
+                    f.write(data)
+            except OSError:
+                pass
+        return data
+
+    if player == "Music":
+        fd, tmp = tempfile.mkstemp(prefix="np-art-", suffix=".img")
+        os.close(fd)
+        try:
+            r = subprocess.run(["osascript", "-e", MUSIC_ART_SCRIPT, tmp], capture_output=True, text=True)
+            if r.returncode == 0 and r.stdout.strip() == "OK" and os.path.getsize(tmp) > 0:
+                with open(tmp, "rb") as f:
+                    return f.read()
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        return itunes_artwork(track["artist"], track["album"], track["title"])
+    return None
+
+
+def prepare_slack_photo(image_bytes):
+    """Normalize an image to a square 512–1024px JPEG (<350 KB) for Slack's users.setPhoto."""
+    with tempfile.TemporaryDirectory(prefix="np-img-") as td:
+        src = os.path.join(td, "src")
+        with open(src, "wb") as f:
+            f.write(image_bytes)
+        r = subprocess.run(["/usr/bin/sips", "-g", "pixelWidth", "-g", "pixelHeight", src], capture_output=True, text=True)
+        w = h = 0
+        for line in r.stdout.splitlines():
+            if "pixelWidth:" in line:
+                w = int(line.split(":")[1].strip())
+            elif "pixelHeight:" in line:
+                h = int(line.split(":")[1].strip())
+        if w <= 0 or h <= 0:
+            raise RuntimeError("couldn't read image dimensions")
+        side = min(w, h)
+        work = src
+        if w != h:
+            sq = os.path.join(td, "sq.png")
+            r = subprocess.run(["/usr/bin/sips", "-s", "format", "png", "-c", str(side), str(side), src, "--out", sq],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                raise RuntimeError(f"sips crop failed: {r.stderr.strip()}")
+            work = sq
+        target = min(max(side, 512), 1024)
+        out = os.path.join(td, "out.jpg")
+        for quality in ("90", "78", "65"):
+            cmd = ["/usr/bin/sips", "-s", "format", "jpeg", "-s", "formatOptions", quality]
+            if target != side:
+                cmd += ["-z", str(target), str(target)]
+            cmd += [work, "--out", out]
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            if r.returncode != 0:
+                raise RuntimeError(f"sips convert failed: {r.stderr.strip()}")
+            if os.path.getsize(out) <= 350_000 or quality == "65":
+                with open(out, "rb") as f:
+                    return f.read()
+        raise RuntimeError("failed to prepare JPEG")
 
 
 def truncate(text, limit):
@@ -214,6 +411,50 @@ class Slack:
         self.call("users.profile.set", {"profile": {
             "status_text": text, "status_emoji": emoji, "status_expiration": expires_at}})
 
+    def profile_photo_info(self):
+        p = self.call("users.profile.get")["profile"]
+        return {
+            "avatar_hash": p.get("avatar_hash") or "",
+            "image_url": p.get("image_original") or p.get("image_1024") or p.get("image_512") or "",
+        }
+
+    def set_photo(self, image_bytes, content_type="image/jpeg", filename="avatar.jpg"):
+        boundary = f"----NowPlaying{secrets.token_hex(16)}"
+        head = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="image"; filename="{filename}"\r\n'
+            f"Content-Type: {content_type}\r\n\r\n"
+        ).encode()
+        tail = f"\r\n--{boundary}--\r\n".encode()
+        req = urllib.request.Request(
+            "https://slack.com/api/users.setPhoto",
+            data=head + image_bytes + tail,
+            headers={
+                "Authorization": f"Bearer {self.token()}",
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                body = json.load(resp)
+        except urllib.error.HTTPError as e:
+            if e.code == 429:
+                wait = e.headers.get("Retry-After", "a moment")
+                raise RuntimeError(f"users.setPhoto rate-limited (retry after {wait}s)")
+            raise
+        if not body.get("ok"):
+            err = body.get("error")
+            if err in ("invalid_auth", "token_expired", "token_revoked", "account_inactive", "not_authed"):
+                raise AuthError(f"Slack rejected the token ({err}) — run ./install.sh login")
+            if err == "missing_scope":
+                raise AuthError("Slack token lacks users.profile:write — run ./install.sh login")
+            raise RuntimeError(f"users.setPhoto: {err}")
+        return body
+
+    def delete_photo(self):
+        return self.call("users.deletePhoto", {})
+
 
 class GitHub:
     """Uses the gh CLI's token, which needs the `user` scope: gh auth refresh -h github.com -s user"""
@@ -293,14 +534,23 @@ class SlackTab:
         if (!team || !team.token) { done({ok: false, error: 'not_signed_in_in_tab'}); return 'started'; }
         var body = new FormData();
         body.append('token', team.token);
-        Object.keys(params).forEach(function(k){ body.append(k, params[k]); });
+        Object.keys(params).forEach(function(k){
+          if (k === '__image_b64' || k === '__image_type' || k === '__image_name') return;
+          body.append(k, params[k]);
+        });
+        if (params.__image_b64) {
+          var bin = atob(params.__image_b64), arr = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+          body.append('image', new Blob([arr], {type: params.__image_type || 'image/jpeg'}), params.__image_name || 'avatar.jpg');
+        }
         // Same-origin /api/ (a call to the workspace domain is blocked by CORS).
         fetch('/api/' + method, {method: 'POST', body: body, credentials: 'include'})
           .then(function(r){ return r.json(); })
           .then(function(j){
             var p = j.profile || {};
             done({ok: !!j.ok, error: j.error, status_emoji: p.status_emoji, status_text: p.status_text,
-                  status_expiration: p.status_expiration});
+                  status_expiration: p.status_expiration, avatar_hash: p.avatar_hash || '',
+                  image_url: p.image_original || p.image_1024 || p.image_512 || ''});
           })
           .catch(function(e){ done({ok: false, error: 'fetch: ' + e}); });
       } catch (e) { done({ok: false, error: 'js: ' + e.message}); }
@@ -345,7 +595,8 @@ class SlackTab:
         self.run_js(self.START_JS % {
             "id": json.dumps(call_id), "method": json.dumps(method),
             "params": json.dumps(encoded), "team": json.dumps(slack_config().get("team_id"))})
-        deadline = time.time() + 10
+        timeout = 25 if params and "__image_b64" in params else 10
+        deadline = time.time() + timeout
         while time.time() < deadline:
             time.sleep(0.25)
             out = self.run_js(self.POLL_JS % {"id": json.dumps(call_id)})
@@ -359,7 +610,7 @@ class SlackTab:
                         raise AuthError(f"Slack tab isn't signed in ({err}) — sign in at app.slack.com in Chrome")
                     raise RuntimeError(f"{method}: {err}")
                 return body
-        raise RuntimeError(f"{method}: no response from the Slack tab within 10s")
+        raise RuntimeError(f"{method}: no response from the Slack tab within {timeout}s")
 
     def snapshot(self):
         b = self.call("users.profile.get")
@@ -370,8 +621,170 @@ class SlackTab:
         self.call("users.profile.set", {"profile": json.dumps({
             "status_text": text, "status_emoji": emoji, "status_expiration": expires_at})})
 
+    def profile_photo_info(self):
+        b = self.call("users.profile.get")
+        return {"avatar_hash": b.get("avatar_hash") or "", "image_url": b.get("image_url") or ""}
 
-OUTPUTS = {o.name: o for o in (Slack(), SlackTab(), GitHub())}
+    def set_photo(self, image_bytes, content_type="image/jpeg", filename="avatar.jpg"):
+        b = self.call("users.setPhoto", {
+            "__image_b64": base64.b64encode(image_bytes).decode(),
+            "__image_type": content_type,
+            "__image_name": filename,
+        })
+        return {"ok": True, "profile": {"avatar_hash": b.get("avatar_hash") or ""}}
+
+    def delete_photo(self):
+        return self.call("users.deletePhoto")
+
+
+def custom_photo_pinned():
+    return bool(read_json(CONFIG_FILE, {}).get("custom_photo", False))
+
+
+class SlackPhoto:
+    """Sets your Slack profile photo to the current song's album artwork, and restores your
+    original profile photo when the music stops. Works with either `slack` or `slack-tab`.
+    """
+    name = "slack-photo"
+
+    def client(self):
+        outs = enabled_outputs()
+        if "slack-tab" in outs and "slack" not in outs:
+            return OUTPUTS["slack-tab"]
+        if "slack" in outs or keychain_read() is not None or slack_config().get("client_id"):
+            return OUTPUTS["slack"]
+        if subprocess.run(["pgrep", "-xq", "Google Chrome"]).returncode == 0:
+            try:
+                OUTPUTS["slack-tab"].snapshot()
+                return OUTPUTS["slack-tab"]
+            except Exception:
+                pass
+        return OUTPUTS["slack"]
+
+    def download_slack_image(self, url, client):
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+        headers = {}
+        if host.endswith(".slack.com") and hasattr(client, "token"):
+            headers["Authorization"] = f"Bearer {client.token()}"
+        return http_get_bytes(url, headers)
+
+    def capture_from_slack(self, client):
+        info = client.profile_photo_info()
+        if not info["image_url"]:
+            try:
+                os.remove(AVATAR_ORIG)
+            except OSError:
+                pass
+            log("slack-photo: noted default Slack avatar (will clear album cover when music stops)")
+            return info["avatar_hash"], True
+        img = self.download_slack_image(info["image_url"], client)
+        jpeg = prepare_slack_photo(img)
+        os.makedirs(SUPPORT_DIR, exist_ok=True)
+        tmp = AVATAR_ORIG + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(jpeg)
+        os.replace(tmp, AVATAR_ORIG)
+        log("slack-photo: backed up your Slack profile photo")
+        return info["avatar_hash"], False
+
+    def ensure_backup(self, client, st):
+        idle_hash = st.get("idle_hash") or ""
+        had_no_photo = bool(st.get("had_no_photo", False))
+        if not os.path.exists(AVATAR_ORIG) and not had_no_photo:
+            return self.capture_from_slack(client)
+        # If idle and not pinned to a custom local file, pick up any manual profile pic change in Slack.
+        if not custom_photo_pinned() and not st.get("showing") and idle_hash:
+            info = client.profile_photo_info()
+            if info["avatar_hash"] and info["avatar_hash"] != idle_hash:
+                log("slack-photo: Slack profile photo changed by hand; updating backup")
+                return self.capture_from_slack(client)
+        return idle_hash, had_no_photo
+
+    def restore_original(self, client, st):
+        if os.path.exists(AVATAR_ORIG):
+            with open(AVATAR_ORIG, "rb") as f:
+                orig_bytes = f.read()
+            resp = client.set_photo(orig_bytes, "image/jpeg", "avatar.jpg")
+            new_hash = (resp.get("profile") or {}).get("avatar_hash") or ""
+            if not new_hash:
+                try:
+                    new_hash = client.profile_photo_info().get("avatar_hash") or ""
+                except Exception:
+                    new_hash = ""
+            log("slack-photo: restored your profile photo")
+            return new_hash
+        if st.get("had_no_photo"):
+            client.delete_photo()
+            log("slack-photo: cleared album cover (restored default avatar)")
+        return ""
+
+    def sync_track(self, track, st, now, overwrite=False, immediate=False):
+        if track:
+            tkey = f"{track['player']}|{track['title']}|{track['artist']}|{track['album']}"
+            if st.get("showing") and st.get("track_key") == tkey:
+                return {k: v for k, v in st.items() if k != "paused_since" and k != "auth_notified"} | {"note": "showing"}
+            if not st.get("showing") and st.get("no_art_track") == tkey:
+                return st
+
+            art = track_artwork(track)
+            if not art:
+                idle_hash = st.get("idle_hash") or ""
+                if st.get("showing"):
+                    idle_hash = self.restore_original(self.client(), st)
+                return {
+                    "note": "no artwork for track",
+                    "showing": False,
+                    "no_art_track": tkey,
+                    "idle_hash": idle_hash,
+                    "had_no_photo": bool(st.get("had_no_photo", False)),
+                }
+
+            art_hash = hashlib.sha256(art).hexdigest()
+            if st.get("showing") and st.get("art_hash") == art_hash:
+                return {
+                    "note": "showing",
+                    "showing": True,
+                    "track_key": tkey,
+                    "art_hash": art_hash,
+                    "idle_hash": st.get("idle_hash") or "",
+                    "had_no_photo": bool(st.get("had_no_photo", False)),
+                }
+
+            client = self.client()
+            idle_hash, had_no_photo = self.ensure_backup(client, st)
+            cover_jpeg = prepare_slack_photo(art)
+            client.set_photo(cover_jpeg, "image/jpeg", "cover.jpg")
+            log(f"slack-photo: set album artwork for {track['label']}")
+            return {
+                "note": "showing",
+                "showing": True,
+                "track_key": tkey,
+                "art_hash": art_hash,
+                "idle_hash": idle_hash,
+                "had_no_photo": had_no_photo,
+            }
+
+        if not st.get("showing"):
+            return {
+                "note": "idle",
+                "showing": False,
+                "idle_hash": st.get("idle_hash") or "",
+                "had_no_photo": bool(st.get("had_no_photo", False)),
+            }
+        if not immediate:
+            paused_since = st.get("paused_since") or now
+            if now - paused_since < PHOTO_IDLE_GRACE:
+                return {**st, "paused_since": paused_since, "note": "paused — restoring soon"}
+        idle_hash = self.restore_original(self.client(), st)
+        return {
+            "note": "idle",
+            "showing": False,
+            "idle_hash": idle_hash,
+            "had_no_photo": bool(st.get("had_no_photo", False)),
+        }
+
+
+OUTPUTS = {o.name: o for o in (Slack(), SlackTab(), SlackPhoto(), GitHub())}
 
 
 def overwrite_enabled():
@@ -431,7 +844,8 @@ def update_output(out, text, st, now, overwrite=False):
 
 def sync():
     state = read_json(STATE_FILE, {})
-    track = now_playing()
+    track_info = current_track()
+    track = track_info["label"] if track_info else None
     now = int(time.time())
     outs = state.get("outputs", {})
     overwrite = overwrite_enabled()
@@ -441,7 +855,10 @@ def sync():
         if not out:
             continue
         try:
-            new_outs[name] = update_output(out, track, st, now, overwrite)
+            if hasattr(out, "sync_track"):
+                new_outs[name] = out.sync_track(track_info, st, now, overwrite)
+            else:
+                new_outs[name] = update_output(out, track, st, now, overwrite)
         except AuthError as e:
             log(f"{name}: {e}")
             if not st.get("auth_notified"):  # notify once, not every 20s
@@ -543,6 +960,10 @@ def login():
     })
     keychain_write(creds_from_oauth(body))
     reset_output_state("slack")
+    st = read_json(STATE_FILE, {})
+    if "slack-photo" in st.get("outputs", {}):
+        st["outputs"]["slack-photo"].pop("auth_notified", None)
+        write_json(STATE_FILE, st)
     print("Signed in to Slack. Token saved to Keychain.")
 
 
@@ -555,14 +976,63 @@ def reset_output_state(name):
 
 
 def clear_output(name):
-    """Clear the status we set on `name`, if it's still ours."""
+    """Clear the status/photo we set on `name`, if it's still ours."""
+    out = OUTPUTS[name]
     st = read_json(STATE_FILE, {}).get("outputs", {}).get(name, {})
-    if st.get("text"):
+    if hasattr(out, "sync_track"):
+        if st.get("showing"):
+            try:
+                out.sync_track(None, st, int(time.time()), overwrite_enabled(), immediate=True)
+            except Exception as e:
+                log(f"Couldn't restore {name}: {e}")
+    elif st.get("text"):
         try:
-            update_output(OUTPUTS[name], None, st, int(time.time()), overwrite_enabled())
+            update_output(out, None, st, int(time.time()), overwrite_enabled())
         except Exception as e:
             log(f"Couldn't clear {name} status: {e}")
     reset_output_state(name)
+
+
+def photo_cmd(rest):
+    """Manage the fallback photo restored when `slack-photo` is idle."""
+    sp = OUTPUTS["slack-photo"]
+    if not rest:
+        src = "custom file" if custom_photo_pinned() else "your Slack profile photo (auto)"
+        print(f"Fallback photo source: {src}")
+        print(f"  Saved backup: {AVATAR_ORIG} ({'ready' if os.path.exists(AVATAR_ORIG) else 'backed up on first play'})")
+        return
+    if rest[0] == "reset" and len(rest) == 1:
+        st = read_json(STATE_FILE, {}).get("outputs", {}).get("slack-photo", {})
+        if st.get("showing"):
+            try:
+                sp.sync_track(None, st, int(time.time()), immediate=True)
+            except Exception as e:
+                log(f"Couldn't restore Slack photo before reset: {e}")
+        reset_output_state("slack-photo")
+        try:
+            os.remove(AVATAR_ORIG)
+        except OSError:
+            pass
+        cfg = read_json(CONFIG_FILE, {})
+        cfg.pop("custom_photo", None)
+        write_json(CONFIG_FILE, cfg)
+        print("Reset fallback photo (will back up your current Slack profile photo on next song).")
+        return
+    if len(rest) == 1:
+        img_path = os.path.expanduser(rest[0])
+        if not os.path.isfile(img_path):
+            sys.exit(f"File not found: {img_path}")
+        with open(img_path, "rb") as f:
+            jpeg = prepare_slack_photo(f.read())
+        os.makedirs(SUPPORT_DIR, exist_ok=True)
+        tmp = AVATAR_ORIG + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(jpeg)
+        os.replace(tmp, AVATAR_ORIG)
+        write_json(CONFIG_FILE, {**read_json(CONFIG_FILE, {}), "custom_photo": True})
+        print(f"Saved {img_path} as the profile photo to restore when music stops.")
+        return
+    sys.exit(__doc__)
 
 
 def set_enabled(name, on):
@@ -584,6 +1054,7 @@ def main():
         login()
     elif cmd == "logout":
         clear_output("slack")
+        clear_output("slack-photo")
         keychain_delete()
         print("Signed out of Slack.")
     elif cmd == "outputs":
@@ -605,6 +1076,8 @@ def main():
     elif cmd == "overwrite" and len(args) == 2 and args[1] in ("on", "off"):
         write_json(CONFIG_FILE, {**read_json(CONFIG_FILE, {}), "overwrite": args[1] == "on"})
         print(f"Overwrite your own statuses: {args[1]}")
+    elif cmd in ("photo", "avatar"):
+        photo_cmd(args[1:])
     elif cmd in ("enable", "disable") and len(args) == 2:
         set_enabled(args[1], cmd == "enable")
     else:

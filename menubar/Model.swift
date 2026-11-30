@@ -13,7 +13,14 @@ struct OutputStatus: Identifiable {
     let name: String
     let note: String
     var id: String { name }
-    var label: String { name == "github" ? "GitHub" : name == "slack-tab" ? "Slack (tab)" : name.capitalized }
+    var label: String {
+        switch name {
+        case "github": return "GitHub"
+        case "slack-tab": return "Slack (tab)"
+        case "slack-photo": return "Slack photo"
+        default: return name.capitalized
+        }
+    }
 }
 
 func readJSON(_ url: URL) -> [String: Any] {
@@ -44,6 +51,7 @@ final class NowPlayingModel: ObservableObject {
             loadLyrics()
         }
     }
+    @Published private(set) var slackPhotoEnabled: Bool = false
 
     private var anchor = Date()  // when `snapshot.position` was read
     private var lastPlayer: String?
@@ -55,7 +63,9 @@ final class NowPlayingModel: ObservableObject {
     var isOpen: Bool { viewers > 0 }
 
     init() {
-        lyricsEnabled = readJSON(configURL)["lyrics"] as? Bool ?? false
+        let cfg = readJSON(configURL)
+        lyricsEnabled = cfg["lyrics"] as? Bool ?? false
+        slackPhotoEnabled = (cfg["outputs"] as? [String] ?? []).contains("slack-photo")
     }
 
     var position: Double {
@@ -124,6 +134,7 @@ final class NowPlayingModel: ObservableObject {
         anchor = Date()
         now = anchor
         outputs = readOutputs()
+        slackPhotoEnabled = (readJSON(configURL)["outputs"] as? [String] ?? []).contains("slack-photo")
         if let s = s {
             lastPlayer = s.player
             if artworkKey != s.trackKey {
@@ -187,6 +198,22 @@ final class NowPlayingModel: ObservableObject {
         snapshot?.position = seconds
         anchor = Date()
         now = anchor
+    }
+
+    func setSlackPhoto(_ enabled: Bool) {
+        guard enabled != slackPhotoEnabled else { return }
+        slackPhotoEnabled = enabled
+        let script = supportDir.appendingPathComponent("now_playing.py").path
+        guard FileManager.default.fileExists(atPath: script) else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            p.arguments = [script, enabled ? "enable" : "disable", "slack-photo"]
+            try? p.run()
+            p.waitUntilExit()
+            if enabled { self?.syncNow() }
+            DispatchQueue.main.async { self?.outputs = self?.readOutputs() ?? [] }
+        }
     }
 
     func syncNow() {

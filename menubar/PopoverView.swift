@@ -160,6 +160,10 @@ struct PopoverView: View {
             .help("Pop out lyrics into their own window")
             Menu {
                 Toggle("Show Lyrics", isOn: $model.lyricsEnabled)
+                Toggle("Album Art as Slack Photo", isOn: Binding(
+                    get: { model.slackPhotoEnabled },
+                    set: { model.setSlackPhoto($0) }
+                ))
                 Button("Pop Out Lyrics") { model.popOut?() }
                 Button("Sync Status Now", action: model.syncNow)
                 Button("Open Log", action: model.openLog)
