@@ -28,6 +28,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let popover = NSPopover()
     private var playing: [String: String] = [:]  // player -> "Title — Artist", for the menu bar title
     private var fallbackTrack: String?           // from state.json until the first notification
+    private var globalClickMonitor: Any?
+    private var localClickMonitor: Any?
+    private var deactivateObserver: NSObjectProtocol?
+    private var spaceObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -87,12 +91,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     @objc private func statusItemClicked() {
         if NSApp.currentEvent?.type == .rightMouseUp {
-            popover.performClose(nil)
+            popover.close()
             statusItem.menu = buildMenu()
             statusItem.button?.performClick(nil)  // shows the menu
             statusItem.menu = nil                 // so the next left-click opens the popover again
         } else if popover.isShown {
-            popover.performClose(nil)
+            popover.close()
         } else if let button = statusItem.button {
             model.opened()
             // Size the popover before showing it. If SwiftUI resizes it afterwards, AppKit grows the
@@ -100,13 +104,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             // displays that sit higher than the main one). Cap to the room below the menu bar.
             let room = button.window.flatMap { w in w.screen.map { w.frame.minY - $0.visibleFrame.minY - 12 } } ?? popoverSize.height
             popover.contentSize = NSSize(width: popoverSize.width, height: min(popoverSize.height, max(room, 260)))
+            if #available(macOS 14.0, *) {
+                NSApp.activate()
+            } else {
+                NSApp.activate(ignoringOtherApps: true)
+            }
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            NSApp.activate(ignoringOtherApps: true)
+            popover.contentViewController?.view.window?.makeKey()
         }
     }
 
+    func popoverShouldClose(_ popover: NSPopover) -> Bool {
+        if let buttonWindow = statusItem.button?.window, NSApp.currentEvent?.window === buttonWindow {
+            return false
+        }
+        return true
+    }
+
+    func popoverWillShow(_ notification: Notification) {
+        stopDismissMonitors()
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+            if self?.popover.isShown == true {
+                self?.popover.close()
+            }
+        }
+        localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+            guard let self = self, self.popover.isShown else { return event }
+            let mouse = NSEvent.mouseLocation
+            let popoverWindow = self.popover.contentViewController?.view.window
+            let buttonWindow = self.statusItem.button?.window
+            let inPopover = popoverWindow.map {
+                event.window === $0 || event.window?.parent === $0 || $0.frame.contains(mouse)
+            } ?? false
+            let onButton = buttonWindow.map {
+                event.window === $0 || $0.frame.contains(mouse)
+            } ?? false
+            let inMenu = (event.window?.level ?? .normal) >= .popUpMenu
+                || event.window?.className.contains("Menu") == true
+            if !inPopover && !onButton && !inMenu {
+                self.popover.close()
+            }
+            return event
+        }
+        deactivateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: NSApp,
+            queue: .main
+        ) { [weak self] _ in
+            if self?.popover.isShown == true {
+                self?.popover.close()
+            }
+        }
+        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            if self?.popover.isShown == true {
+                self?.popover.close()
+            }
+        }
+    }
+
+    func popoverWillClose(_ notification: Notification) {
+        stopDismissMonitors()
+    }
+
     func popoverDidClose(_ notification: Notification) {
+        stopDismissMonitors()
         model.closed()
+    }
+
+    private func stopDismissMonitors() {
+        if let monitor = globalClickMonitor {
+            NSEvent.removeMonitor(monitor)
+            globalClickMonitor = nil
+        }
+        if let monitor = localClickMonitor {
+            NSEvent.removeMonitor(monitor)
+            localClickMonitor = nil
+        }
+        if let observer = deactivateObserver {
+            NotificationCenter.default.removeObserver(observer)
+            deactivateObserver = nil
+        }
+        if let observer = spaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            spaceObserver = nil
+        }
     }
 
     private func buildMenu() -> NSMenu {
@@ -133,7 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func popOutLyrics() {
-        popover.performClose(nil)
+        popover.close()
         lyricsWindow.show()
     }
 
