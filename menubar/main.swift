@@ -10,6 +10,7 @@
 // Build: install.sh compiles menubar/*.swift into NowPlaying.app.
 
 import Cocoa
+import Combine
 import SwiftUI
 
 let maxTitleLength = 40
@@ -32,6 +33,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var localClickMonitor: Any?
     private var deactivateObserver: NSObjectProtocol?
     private var spaceObserver: NSObjectProtocol?
+    private var snapshotSub: AnyCancellable?
+    private var stateWatcher: DispatchSourceFileSystemObject?
+    private var stateDirFD: CInt = -1
+    private var streamRecheck: DispatchWorkItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -54,8 +59,72 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 self?.playerChanged(player, note.userInfo)
             }
         }
+        snapshotSub = model.$snapshot.dropFirst().sink { [weak self] snap in
+            self?.applySnapshot(snap)
+        }
+        startStateWatcher()
         fallbackTrack = readJSON(stateURL)["track"] as? String
         render()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        streamRecheck?.cancel()
+        streamRecheck = nil
+        stateWatcher?.cancel()
+        stateWatcher = nil
+    }
+
+    private func applySnapshot(_ snap: PlayerSnapshot?) {
+        fallbackTrack = nil
+        if let s = snap, s.isPlaying {
+            let label = s.artist.isEmpty ? s.title : "\(s.title) — \(s.artist)"
+            if label.isEmpty {
+                playing.removeValue(forKey: s.player)
+            } else {
+                playing[s.player] = label
+            }
+        } else if let s = snap {
+            playing.removeValue(forKey: s.player)
+        } else {
+            playing.removeAll()
+        }
+        render()
+    }
+
+    private func startStateWatcher() {
+        let fd = open(supportDir.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        stateDirFD = fd
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+        source.setEventHandler { [weak self] in
+            self?.stateFileChanged()
+        }
+        source.setCancelHandler { [weak self] in
+            if let fd = self?.stateDirFD, fd >= 0 {
+                close(fd)
+                self?.stateDirFD = -1
+            }
+        }
+        stateWatcher = source
+        source.resume()
+    }
+
+    private func stateFileChanged() {
+        let stateTrack = readJSON(stateURL)["track"] as? String
+        guard stateTrack != currentTrack else { return }
+        let snaps = Players.all.compactMap(Players.snapshot)
+        if let active = snaps.first(where: { $0.isPlaying }) {
+            applySnapshot(active)
+            if model.isOpen { model.refresh() }
+        } else if !snaps.isEmpty {
+            playing.removeAll()
+            fallbackTrack = nil
+            render()
+        } else {
+            playing.removeAll()
+            fallbackTrack = stateTrack
+            render()
+        }
     }
 
     private var currentTrack: String? {
@@ -63,16 +132,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func playerChanged(_ player: String, _ info: [AnyHashable: Any]?) {
+        streamRecheck?.cancel()
+        streamRecheck = nil
         fallbackTrack = nil
-        if info?["Player State"] as? String == "Playing", let name = info?["Name"] as? String {
-            let artist = info?["Artist"] as? String ?? ""
-            playing[player] = artist.isEmpty ? name : "\(name) — \(artist)"
+        if info?["Player State"] as? String == "Playing" {
+            if player == "Music", let s = Players.snapshot("Music") {
+                applySnapshot(s)
+                model.syncNow()
+                model.playerNotification(player, info, snapshot: s)
+                if s.isPlaying && s.isStream {
+                    let initialKey = s.trackKey
+                    let work = DispatchWorkItem { [weak self] in
+                        guard let self = self, let fresh = Players.snapshot("Music"),
+                              fresh.isPlaying, fresh.trackKey != initialKey else { return }
+                        self.applySnapshot(fresh)
+                        self.model.syncNow()
+                        if self.model.isOpen {
+                            self.model.refresh()
+                        } else {
+                            self.model.warmLyrics(for: fresh)
+                        }
+                    }
+                    streamRecheck = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+                }
+                return
+            }
+            if let name = info?["Name"] as? String {
+                let artist = info?["Artist"] as? String ?? ""
+                playing[player] = artist.isEmpty ? name : "\(name) — \(artist)"
+            }
         } else {
             playing.removeValue(forKey: player)
         }
         render()
         model.syncNow()
-        model.playerNotification(player, info)
+        model.playerNotification(player, info, snapshot: nil)
     }
 
     private func render() {

@@ -110,7 +110,14 @@ MUSIC_ART_SCRIPT = '''
 on run argv
     tell application "Music"
         try
-            set d to raw data of artwork 1 of current track
+            set t to current track
+            if class of t is URL track then return "NONE"
+            try
+                get current playlist
+            on error
+                return "NONE"
+            end try
+            set d to raw data of artwork 1 of t
         on error
             return "NONE"
         end try
@@ -132,36 +139,64 @@ end run
 
 
 def current_track():
-    """Return {'player', 'title', 'artist', 'album', 'label'} for the active player, else None."""
+    """Return {'player', 'title', 'artist', 'album', 'label', 'is_stream'} for the active player, else None."""
     for app in PLAYERS:
         # Skip players that aren't running: we never launch them, and AppleScript can't even
         # compile `tell application "Spotify"` on a Mac without Spotify installed.
         if subprocess.run(["pgrep", "-xq", app]).returncode != 0:
             continue
-        script = f'''
-        if application "{app}" is running then
-            tell application "{app}"
-                if player state is playing then
-                    return (name of current track) & "\\n" & (artist of current track) & "\\n" & (album of current track)
-                end if
-            end tell
-        end if
-        return ""
-        '''
+        if app == "Music":
+            script = '''
+            if application "Music" is running then
+                tell application "Music"
+                    if player state is playing then
+                        set t to current track
+                        set isStream to (class of t is URL track)
+                        if not isStream then
+                            try
+                                get current playlist
+                            on error
+                                set isStream to true
+                            end try
+                        end if
+                        return (isStream as text) & "\\n" & (name of t) & "\\n" & (artist of t) & "\\n" & (album of t)
+                    end if
+                end tell
+            end if
+            return ""
+            '''
+        else:
+            script = f'''
+            if application "{app}" is running then
+                tell application "{app}"
+                    if player state is playing then
+                        return (name of current track) & "\\n" & (artist of current track) & "\\n" & (album of current track)
+                    end if
+                end tell
+            end if
+            return ""
+            '''
         try:
             out = osascript(script)
         except RuntimeError as e:
             log(f"{app}: {e}")
             continue
         if out:
-            parts = (out.split("\n", 2) + ["", ""])[:3]
-            title, artist, album = parts[0], parts[1], parts[2]
+            if app == "Music":
+                parts = (out.split("\n", 3) + ["", "", ""])[:4]
+                is_stream = parts[0].strip().lower() == "true"
+                title, artist, album = parts[1], parts[2], parts[3]
+            else:
+                parts = (out.split("\n", 2) + ["", ""])[:3]
+                is_stream = False
+                title, artist, album = parts[0], parts[1], parts[2]
             return {
                 "player": app,
                 "title": title,
                 "artist": artist,
                 "album": album,
                 "label": f"{title} — {artist}" if artist else title,
+                "is_stream": is_stream,
             }
     return None
 
@@ -188,10 +223,49 @@ def http_get_bytes(url, headers=None):
         return resp.read()
 
 
+def _itunes_search(term, entity, album, title):
+    """Query the iTunes Search API and return the best artworkUrl100 match (or None).
+
+    Raises on network/parse failures so callers know not to cache a miss.
+    """
+    q = urllib.parse.urlencode({
+        "term": term,
+        "entity": entity,
+        "limit": "5",
+    })
+    raw = http_get_bytes(f"https://itunes.apple.com/search?{q}")
+    results = json.loads(raw).get("results") or []
+    lower_album = (album or "").lower()
+    lower_title = (title or "").lower()
+
+    match = None
+    if lower_album:
+        match = next(
+            (r for r in results if (r.get("collectionName") or "").lower() == lower_album),
+            None,
+        )
+    if not match and entity == "album" and lower_album:
+        match = next(
+            (
+                r for r in results
+                if (col := (r.get("collectionName") or "").lower())
+                and (lower_album in col or col in lower_album)
+            ),
+            None,
+        )
+    if not match and entity == "song" and lower_title:
+        match = next(
+            (r for r in results if (r.get("trackName") or "").lower() == lower_title),
+            None,
+        )
+    match = match or (results[0] if results else None)
+    return (match or {}).get("artworkUrl100")
+
+
 def itunes_artwork(artist, album, title):
     """Public iTunes Search API fallback for streamed Apple Music tracks (matches Players.swift)."""
     cdir = artwork_cache_dir()
-    key = hashlib.sha256(f"itunes\n{artist}\n{album or title}".lower().encode()).hexdigest()
+    key = hashlib.sha256(f"itunes\n{artist}\n{album}\n{title}".lower().encode()).hexdigest()
     hit_path = os.path.join(cdir, f"{key}.img") if cdir else None
     miss_path = os.path.join(cdir, f"{key}.miss") if cdir else None
     if hit_path and os.path.exists(hit_path):
@@ -200,24 +274,29 @@ def itunes_artwork(artist, album, title):
     if miss_path and os.path.exists(miss_path) and time.time() - os.path.getmtime(miss_path) < 86400:
         return None
 
-    by_album = bool(album)
-    q = urllib.parse.urlencode({
-        "term": f"{artist} {album if by_album else title}".strip(),
-        "entity": "album" if by_album else "song",
-        "limit": "5",
-    })
-    try:
-        raw = http_get_bytes(f"https://itunes.apple.com/search?{q}")
-        results = json.loads(raw).get("results") or []
-    except Exception as e:
-        log(f"iTunes artwork lookup failed: {e}")
-        return None
+    small = None
+    had_error = False
+    album_term = f"{artist} {album}".strip()
+    song_term = f"{artist} {title}".strip()
 
-    match = next((r for r in results if (r.get("collectionName") or "").lower() == album.lower()), None)
-    match = match or (results[0] if results else None)
-    small = (match or {}).get("artworkUrl100")
+    searches = []
+    if album and album_term:
+        searches.append((album_term, "album"))
+    if title and song_term:
+        searches.append((song_term, "song"))
+
+    for term, entity in searches:
+        try:
+            small = _itunes_search(term, entity, album, title)
+        except Exception as e:
+            had_error = True
+            log(f"iTunes artwork lookup failed: {e}")
+            continue
+        if small:
+            break
+
     if not small:
-        if miss_path:
+        if miss_path and not had_error:
             try:
                 open(miss_path, "wb").close()
             except OSError:
@@ -268,18 +347,19 @@ def track_artwork(track):
         return data
 
     if player == "Music":
-        fd, tmp = tempfile.mkstemp(prefix="np-art-", suffix=".img")
-        os.close(fd)
-        try:
-            r = subprocess.run(["osascript", "-e", MUSIC_ART_SCRIPT, tmp], capture_output=True, text=True)
-            if r.returncode == 0 and r.stdout.strip() == "OK" and os.path.getsize(tmp) > 0:
-                with open(tmp, "rb") as f:
-                    return f.read()
-        finally:
+        if not track.get("is_stream"):
+            fd, tmp = tempfile.mkstemp(prefix="np-art-", suffix=".img")
+            os.close(fd)
             try:
-                os.remove(tmp)
-            except OSError:
-                pass
+                r = subprocess.run(["osascript", "-e", MUSIC_ART_SCRIPT, tmp], capture_output=True, text=True)
+                if r.returncode == 0 and r.stdout.strip() == "OK" and os.path.getsize(tmp) > 0:
+                    with open(tmp, "rb") as f:
+                        return f.read()
+            finally:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
         return itunes_artwork(track["artist"], track["album"], track["title"])
     return None
 

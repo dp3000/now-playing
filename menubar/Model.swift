@@ -112,11 +112,19 @@ final class NowPlayingModel: ObservableObject {
 
     // MARK: updates
 
+    /// Warm the lyrics cache without using AppleScript.
+    func warmLyrics(for s: PlayerSnapshot) {
+        guard lyricsEnabled, !s.title.isEmpty else { return }
+        Task { _ = await LyricsFetcher.fetch(title: s.title, artist: s.artist, album: s.album, duration: s.duration) }
+    }
+
     /// A player posted a play/pause/track-change notification.
-    func playerNotification(_ player: String, _ info: [AnyHashable: Any]?) {
-        if info?["Player State"] as? String == "Playing" { lastPlayer = player }
+    func playerNotification(_ player: String, _ info: [AnyHashable: Any]?, snapshot resolved: PlayerSnapshot? = nil) {
+        if resolved?.isPlaying == true || info?["Player State"] as? String == "Playing" { lastPlayer = player }
         if isOpen {
             refresh()
+        } else if let s = resolved, s.isPlaying {
+            warmLyrics(for: s)
         } else if lyricsEnabled, info?["Player State"] as? String == "Playing",
                   let title = info?["Name"] as? String {
             // Warm the lyrics cache (network only — no AppleScript while the popover is closed).
@@ -128,11 +136,29 @@ final class NowPlayingModel: ObservableObject {
     }
 
     func refresh() {
+        let prev = snapshot
+        let prevPos = position
+        let nowDate = Date()
         let snaps = Players.all.compactMap(Players.snapshot)
         let s = snaps.first(where: { $0.isPlaying }) ?? snaps.first(where: { $0.player == lastPlayer }) ?? snaps.first
         snapshot = s
-        anchor = Date()
-        now = anchor
+        if let s = s, let p = prev, p.trackKey == s.trackKey, s.isStream, s.position == 0 {
+            if p.isPlaying && s.isPlaying {
+                snapshot?.position = p.position
+                now = nowDate
+            } else if p.isPlaying && !s.isPlaying {
+                snapshot?.position = prevPos
+                anchor = nowDate
+                now = nowDate
+            } else {
+                snapshot?.position = p.position
+                anchor = nowDate
+                now = nowDate
+            }
+        } else {
+            anchor = nowDate
+            now = nowDate
+        }
         outputs = readOutputs()
         slackPhotoEnabled = (readJSON(configURL)["outputs"] as? [String] ?? []).contains("slack-photo")
         if let s = s {

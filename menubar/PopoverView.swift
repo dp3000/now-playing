@@ -34,14 +34,26 @@ struct PopoverView: View {
                     }
                     Spacer(minLength: 0)
                 }
-                VStack(spacing: 2) {
-                    ProgressView(value: min(model.position, max(s.duration, 1)), total: max(s.duration, 1))
-                    HStack {
-                        Text(timestamp(model.position))
-                        Spacer()
-                        Text("-" + timestamp(max(s.duration - model.position, 0)))
+                if s.duration > 0 {
+                    VStack(spacing: 2) {
+                        ProgressView(value: min(model.position, s.duration), total: s.duration)
+                        HStack {
+                            Text(timestamp(model.position))
+                            Spacer()
+                            Text("-" + timestamp(max(s.duration - model.position, 0)))
+                        }
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                     }
-                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                } else {
+                    HStack(spacing: 5) {
+                        Image(systemName: "dot.radiowaves.left.and.right")
+                        Text(s.isStream ? "Radio" : "Live")
+                        Spacer()
+                        if s.position > 0 {
+                            Text(timestamp(model.position)).monospacedDigit()
+                        }
+                    }
+                    .font(.caption2).foregroundStyle(.secondary)
                 }
                 HStack(spacing: 36) {
                     control("backward.fill", help: "Previous", action: model.previous)
