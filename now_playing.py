@@ -3,12 +3,13 @@
 
 Usage:
     now_playing.py                 Sync once (launchd runs this every 20s, and the menu bar app on track change)
+    now_playing.py sync [NAME]     Sync all enabled outputs or just the named enabled output
     now_playing.py slack-app CLIENT_ID [TEAM_ID]   Use your Slack app (TEAM_ID picks the workspace)
     now_playing.py slack-app --team TEAM_ID        Just pick the workspace (e.g. for slack-tab)
     now_playing.py login           Sign in with Slack (opens browser) and store your token in Keychain
     now_playing.py logout          Clear your Slack status and remove your token from Keychain
     now_playing.py outputs         Show which outputs are enabled
-    now_playing.py enable NAME     Enable an output (slack, slack-tab, slack-photo, github)
+    now_playing.py enable NAME [--sync]   Enable an output and optionally sync just that output now
     now_playing.py disable NAME    Disable an output (clears the status/photo it set)
     now_playing.py overwrite on|off   Replace a status you set while music plays, restoring it after
     now_playing.py photo [IMAGE|reset]
@@ -18,6 +19,7 @@ Stdlib only, Python 3.9+ (the system /usr/bin/python3 is fine).
 """
 import base64
 import datetime
+import fcntl
 import hashlib
 import html
 import http.server
@@ -32,6 +34,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+
+from x_profile import XProfile
 
 # --- Slack app: create your own from slack-app-manifest.json (see the README), then run
 #   now_playing.py slack-app CLIENT_ID [TEAM_ID]
@@ -864,7 +868,8 @@ class SlackPhoto:
         }
 
 
-OUTPUTS = {o.name: o for o in (Slack(), SlackTab(), SlackPhoto(), GitHub())}
+X_PROFILE = XProfile(SUPPORT_DIR, track_artwork, current_track)
+OUTPUTS = {o.name: o for o in (Slack(), SlackTab(), SlackPhoto(), GitHub(), X_PROFILE)}
 
 
 def overwrite_enabled():
@@ -922,32 +927,49 @@ def update_output(out, text, st, now, overwrite=False):
     return {"note": "idle"}
 
 
-def sync():
+def sync(target=None):
+    names = enabled_outputs()
+    if target is not None:
+        if target not in OUTPUTS:
+            sys.exit(f"Unknown output '{target}'. Choose from: {', '.join(OUTPUTS)}")
+        if target not in names:
+            sys.exit(f"{target} is disabled. Enable it in Sync Targets first.")
+        names = [target]
     state = read_json(STATE_FILE, {})
     track_info = current_track()
     track = track_info["label"] if track_info else None
     now = int(time.time())
     outs = state.get("outputs", {})
     overwrite = overwrite_enabled()
-    new_outs = {}
-    for name in enabled_outputs():
+    # A single-target sync must keep other outputs' saved statuses and restore timers.
+    new_outs = outs.copy() if target is not None else {}
+    failure = None
+    for name in names:
         out, st = OUTPUTS.get(name), outs.get(name, {})
         if not out:
             continue
         try:
             if hasattr(out, "sync_track"):
                 new_outs[name] = out.sync_track(track_info, st, now, overwrite)
+                # A blocked attempt is a menu error, but the agent only needs the note.
+                if new_outs[name].pop("blocked", False) and target is not None:
+                    failure = new_outs[name]["note"]
             else:
                 new_outs[name] = update_output(out, track, st, now, overwrite)
         except AuthError as e:
             log(f"{name}: {e}")
-            if not st.get("auth_notified"):  # notify once, not every 20s
+            failure = str(e)
+            if target is None and not st.get("auth_notified"):  # notify once, not every 20s
                 notify(f"{name.capitalize()}: {e}")
             new_outs[name] = {**st, "note": f"error — {e}", "auth_notified": True}
         except Exception as e:
             log(f"{name}: error: {e}")
+            failure = str(e)
             new_outs[name] = {**st, "note": f"error — {e}"}
     write_json(STATE_FILE, {"track": track, "updated": now, "outputs": new_outs})
+    if target is not None and failure is not None:
+        # Report the error to the menu as well as recording it for the next tick.
+        sys.exit(failure)
 
 
 # --- Slack sign-in (OAuth v2 + PKCE, loopback redirect) ------------------------------------
@@ -1059,7 +1081,10 @@ def clear_output(name):
     """Clear the status/photo we set on `name`, if it's still ours."""
     out = OUTPUTS[name]
     st = read_json(STATE_FILE, {}).get("outputs", {}).get(name, {})
-    if hasattr(out, "sync_track"):
+    if name == "x-tab":
+        # On failure keep the recovery journal and allow only restoration attempts.
+        X_PROFILE.restore()
+    elif hasattr(out, "sync_track"):
         if st.get("showing"):
             try:
                 out.sync_track(None, st, int(time.time()), overwrite_enabled(), immediate=True)
@@ -1118,6 +1143,16 @@ def photo_cmd(rest):
 def set_enabled(name, on):
     if name not in OUTPUTS:
         sys.exit(f"Unknown output '{name}'. Choose from: {', '.join(OUTPUTS)}")
+    if on and name in ("slack", "slack-tab"):
+        other = "slack-tab" if name == "slack" else "slack"
+        if other in enabled_outputs():
+            sys.exit("Turn off the other Slack status target first. Both write to the same status.")
+    if on and name == "x-tab":
+        cfg = X_PROFILE.settings()
+        X_PROFILE.originals(cfg)
+        if not X_PROFILE.binary.exists():
+            sys.exit("Run ./install.sh to build XArtwork first")
+        X_PROFILE.set_restore_only(False)
     outs = [o for o in enabled_outputs() if o != name] + ([name] if on else [])
     if not on:
         clear_output(name)
@@ -1125,11 +1160,21 @@ def set_enabled(name, on):
     print(f"{name}: {'enabled' if on else 'disabled'}. Enabled outputs: {', '.join(outs) or 'none'}")
 
 
-def main():
-    args = sys.argv[1:] or ["sync"]
+def run_command(args):
     cmd = args[0]
-    if cmd == "sync":
-        sync()
+    if cmd == "sync" and len(args) <= 2:
+        sync(args[1] if len(args) == 2 else None)
+    elif cmd == "x-pair" and len(args) == 4:
+        X_PROFILE.pair(*args[1:])
+        print("Originals saved. Use ./install.sh enable x-tab to start automatic public updates.")
+    elif cmd == "x-resolve" and len(args) == 2 and args[1] in ("unchanged", "applied"):
+        X_PROFILE.resolve(args[1])
+        print("Recorded the verified X profile state.")
+    elif cmd == "x-preview":
+        track = current_track()
+        if not track or not X_PROFILE.render(track, preview=True):
+            sys.exit("No track or no artwork available")
+        print(X_PROFILE.home / "Preview")
     elif cmd == "login":
         login()
     elif cmd == "logout":
@@ -1158,10 +1203,26 @@ def main():
         print(f"Overwrite your own statuses: {args[1]}")
     elif cmd in ("photo", "avatar"):
         photo_cmd(args[1:])
+    elif cmd == "enable" and len(args) == 3 and args[2] == "--sync":
+        set_enabled(args[1], True)
+        sync(args[1])
     elif cmd in ("enable", "disable") and len(args) == 2:
         set_enabled(args[1], cmd == "enable")
     else:
         sys.exit(__doc__)
+
+
+def main():
+    args = sys.argv[1:] or ["sync"]
+    if args[0] in ("sync", "enable", "disable", "photo", "avatar", "logout"):
+        # The menu and launchd run in separate processes. Serialize the whole read,
+        # remote update and state write so an older tick can't undo a menu action.
+        os.makedirs(SUPPORT_DIR, exist_ok=True)
+        with open(os.path.join(SUPPORT_DIR, ".sync.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            run_command(args)
+    else:
+        run_command(args)
 
 
 if __name__ == "__main__":

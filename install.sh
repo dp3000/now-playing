@@ -2,7 +2,7 @@
 # Now Playing installer.
 #   ./install.sh                  install/reload the sync agent + menu bar app (signs in to Slack if enabled)
 #   ./install.sh login            sign in to Slack again (e.g. after your token expires)
-#   ./install.sh enable  github   turn an output on  (slack | slack-tab | slack-photo | github)
+#   ./install.sh enable  github   turn an output on  (slack | slack-tab | slack-photo | github | x-tab)
 #   ./install.sh disable slack    turn an output off (clears the status/photo it set)
 #   ./install.sh photo   [args]   set a custom fallback photo or reset for slack-photo
 #   ./install.sh uninstall        clear statuses/photo, sign out, and remove everything
@@ -54,11 +54,14 @@ EOF
 }
 
 case "${1:-install}" in
+  x-pair|x-preview|x-resolve)
+    exec "$PY" "$SCRIPT" "$@"
+    ;;
   login)
     exec "$PY" "$SCRIPT" login
     ;;
   enable|disable)
-    [[ $# -eq 2 ]] || { echo "usage: $0 $1 slack|slack-tab|slack-photo|github" >&2; exit 2; }
+    [[ $# -eq 2 ]] || { echo "usage: $0 $1 slack|slack-tab|slack-photo|github|x-tab" >&2; exit 2; }
     if [[ $1 == enable && $2 == github ]]; then
       command -v gh >/dev/null || { echo "Install the GitHub CLI first: brew install gh" >&2; exit 1; }
       if ! gh auth status -h github.com 2>/dev/null | grep -q "'user'"; then
@@ -82,11 +85,13 @@ case "${1:-install}" in
     exec "$PY" "$SCRIPT" photo "$@"
     ;;
   uninstall)
+    "$PY" "$SCRIPT" disable x-tab >/dev/null
     unload "$BAR_LABEL"; unload "$SYNC_LABEL"
     rm -f "$AGENTS/$BAR_LABEL.plist" "$AGENTS/$SYNC_LABEL.plist"
     for out in slack slack-tab slack-photo github; do "$PY" "$SCRIPT" disable "$out" >/dev/null; done
     "$PY" "$SCRIPT" logout
-    rm -f "${INSTALL_DIR:?}/now_playing.py" "${INSTALL_DIR:?}"/avatar-*.jpg
+    rm -f "${INSTALL_DIR:?}/now_playing.py" "${INSTALL_DIR:?}"/avatar-*.jpg(N)
+    rm -f "$INSTALL_DIR/x_profile.py" "$INSTALL_DIR/x_editor.js" "$INSTALL_DIR/XArtwork"
     rm -rf "${INSTALL_DIR:?}/NowPlaying.app"
     echo "Uninstalled."
     exit 0
@@ -103,6 +108,11 @@ if "$PY" "$SCRIPT" outputs | grep -qE "(: |, )slack(,|$)" && ! security find-gen
 fi
 
 mkdir -p "$AGENTS" "$INSTALL_DIR"
+install -m 644 "$DIR/x_profile.py" "$DIR/x_editor.js" "$INSTALL_DIR/"
+if command -v swiftc >/dev/null; then
+  swiftc -O "$DIR/xprofile/main.swift" -o "$DIR/xprofile/XArtwork"
+  install -m 755 "$DIR/xprofile/XArtwork" "$INSTALL_DIR/XArtwork"
+fi
 install -m 755 "$SCRIPT" "$INSTALL_DIR/now_playing.py"
 unload "$SYNC_LABEL"
 write_agent "$SYNC_LABEL" 20 "$PY" "$INSTALL_DIR/now_playing.py"
@@ -128,7 +138,7 @@ if command -v swiftc >/dev/null && swiftc -O "$DIR"/menubar/*.swift -o "$BAR_BIN
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSAppleEventsUsageDescription</key>
-  <string>Now Playing reads the current song's position and artwork, and sends play, pause and skip, to Music and Spotify.</string>
+  <string>Now Playing reads and controls playback in Music and Spotify. For browser sync, it uses signed-in Chrome tabs to update your status or profile.</string>
 </dict>
 </plist>
 EOF

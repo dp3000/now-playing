@@ -4,6 +4,7 @@ Shows the track playing in Apple Music or Spotify on your Mac in:
 
 - **Slack status**: `:notes: Song — Artist` (🎶)
 - **Slack profile photo**: sets your profile pic to the current song's album artwork, reverting to your original photo when the music stops
+- **X profile** (optional, [read the risks first](#x-profile-via-chrome)): album artwork as your photo and a title-and-artist header
 - **GitHub status**: the same, on your profile, PRs and hovercards
 - **Your menu bar**: instant. Click it for a **mini player** with artwork, play/pause/skip and optional **synced lyrics**
 - **Your terminal**: `./lyrics.py`, big, high-contrast lyrics that fill gold as they're sung
@@ -11,8 +12,8 @@ Shows the track playing in Apple Music or Spotify on your Mac in:
 Turn on whichever outputs you like. Each one:
 - Leaves your own statuses alone by default. If you've set "In a meeting" or "OOO", it pauses until you clear it. Turn on [overwrite](#overwrite-your-own-statuses) to show the song anyway and get your status back when the music stops.
 - Never launches Music or Spotify by itself.
-- Expires its status after 10 minutes, so nothing sticks around if your Mac sleeps.
-- Runs locally. Your Mac talks only to Slack and GitHub, and tokens stay in your Keychain.
+- Slack and GitHub text statuses expire after 10 minutes. Profile photos and headers have no automatic server expiry.
+- Runs locally. Slack OAuth tokens stay in Keychain. The optional browser outputs use your signed-in tabs. Artwork and lyrics lookups are described below.
 
 ## Install
 
@@ -31,6 +32,12 @@ If you miss it: System Settings → Privacy & Security → Automation.
 The background jobs run copies installed in `~/Library/Application Support/now-playing` (macOS blocks them from reading `~/Documents`), so rerun `./install.sh` after you `git pull`.
 
 ### Choose outputs
+
+Right-click 🎶 or open **⋯** in the mini player. Under **Sync Targets**, check each destination you want to update automatically. Turning one on also runs a sync for that target. Turning it off asks Now Playing to clear or restore what it changed there. Slack status and album art are independent. Choose one Slack status connection, either the app or Chrome.
+
+Under **Sync Status Now**, choose one enabled target or **All Enabled Targets**. This leaves your automatic sync choices unchanged. The usual protections for manual statuses, short pauses and X update limits still apply.
+
+For first-time setup, use the commands below to grant access where needed. [Pair X](#x-profile-via-chrome) before enabling it.
 
 ```bash
 ./install.sh enable github       # uses the GitHub CLI; grants it the `user` scope once
@@ -83,7 +90,30 @@ By default it restores whatever profile photo you already had in Slack (and noti
 ./install.sh photo reset                  # go back to backing up your current Slack profile photo
 ```
 
-You can also toggle **Album Art as Slack Photo** from the 🎶 menu bar menu.
+You can also toggle **Sync Targets → Album Art as Slack Photo** from the 🎶 menu.
+
+### X profile via Chrome
+
+**Account risk.** [X’s automation rules](https://help.x.com/en/rules-and-policies/x-automation) prohibit scripting its website and warn of permanent suspension. Leave `x-tab` off to avoid that risk. [Changing your photo can also affect verification](https://help.x.com/en/managing-your-account/about-x-bluecheck).
+
+For a local preview, run `./install.sh x-preview` while a song is playing. The app writes a 400×400 Avatar.jpg and a 1500×500 Header.jpg under `~/Library/Application Support/now-playing/X Profile/Preview`. Previews leave the images in `Current` intact so you can verify an unconfirmed save. The title and artist appear in the header because X has no separate status field. The local preview requires no X account.
+
+For the opt-in live mode, sign in to X in a regular Google Chrome window with X in English. This mode uses **View → Developer → Allow JavaScript from Apple Events**. That Chrome-wide setting lets other apps with Chrome Automation permission script any tab. macOS may ask separately for Automation access to Chrome. Save both original profile images as JPEGs first. Pairing records the visible IDs and saves local copies. It requires both a photo and a banner.
+
+When Now Playing needs the profile, it reuses an open `https://x.com/YOUR_HANDLE` tab across regular Chrome windows. If the tab is missing, it creates a blank tab in the frontmost regular window, switches back to the previous tab, then loads your profile in the background. Chrome may briefly show the blank tab. You can close the profile between updates. Now Playing skips Incognito windows and waits if Chrome is closed or has no regular window. If you use multiple Chrome profiles, open X in the correct window first. The signed-in handle and both image IDs must match before an edit.
+
+```bash
+./install.sh
+./install.sh x-pair YOUR_HANDLE /path/to/original-avatar.jpg /path/to/original-header.jpg
+./install.sh enable x-tab     # automatic public changes to both images
+./install.sh disable x-tab    # restore before disabling
+```
+
+The app checks playback again before an edit, skips brief pauses, and limits playing-track changes to one per minute. It reuses the avatar on consecutive tracks with the same cover. It uses the visible photo pickers and Save button. It never posts, edits your bio, or reads X session tokens. It sends track metadata to Apple for streamed artwork when necessary. Only share covers you have rights to use.
+
+Right-click the music notes for sync status and **Show X Profile Images**. After a pause of about 20–40 seconds the app tries to restore both originals. **There is no server expiry.** A sleeping Mac or closed browser delays restoration. Keep a regular Chrome window open until restoration completes. Quitting the menu bar does not stop the sync job. If disabling fails, further song uploads stop and the job retries restoration only. Check your X sign-in and any unfinished edit, then repeat `./install.sh disable x-tab` to finish removing the output.
+
+A changed image ID or an uncertain save stops further writes. Check the actual profile and the log. With an uncertain save, visually compare both images on the profile with the two in Current or Originals. After confirming a timed-out edit on a freshly loaded profile, use `./install.sh x-resolve applied` if the full change appeared or `./install.sh x-resolve unchanged` if nothing changed. These commands verify the IDs before recording your decision. They do not upload images. If needed, manually restore from `~/Library/Application Support/now-playing/X Profile/Originals` in Chrome. Backups are retained on uninstall.
 
 ### Overwrite your own statuses
 
@@ -101,7 +131,7 @@ GitHub uses your existing `gh` login (`brew install gh && gh auth login`). Setti
 |---|---|
 | Mini player | **Click** 🎶 for artwork, progress, previous / play-pause / next and lyrics (click a line to jump there). The first time, macOS asks to let **Now Playing** control Music. Click OK. |
 | Lyrics window | Click the pop-out button in the mini player's footer, or choose **Pop Out Lyrics**, for a resizable window of large, high-contrast lyrics. The text resizes with the window and the sung part fills gold. A footer shows the album artwork, song info, playback controls and a **keep on top** pin. Full screen works too. |
-| Menu | **Right-click** 🎶 (or use ⋯ in the mini player) for each output's status, **Show Lyrics**, **Pop Out Lyrics**, **Sync Status Now**, **Open Log** and **Quit**. Quit stays quit until next login or `./install.sh`. |
+| Menu | **Right-click** 🎶 (or use ⋯ in the mini player) for [**Sync Targets** and **Sync Status Now**](#choose-outputs), **Show Lyrics**, **Pop Out Lyrics**, **Open Log** and **Quit**. Quit stays quit until next login or `./install.sh`. |
 | Logs | `tail -f ~/Library/Logs/now-playing.log` |
 | Sign in to Slack again | `./install.sh login` (you'll get a notification if needed) |
 | Update | `git pull && ./install.sh` (rebuilds the menu bar app) |
@@ -151,7 +181,7 @@ Running it is your opt-in to lyrics lookups (same LRCLIB source and cache as the
 
 ## Adding an output
 
-To add an output, write a class in `now_playing.py` with `name`, `max_len`, `snapshot()` (returns `{"emoji", "text", "expires"}`) and `put(emoji, text, expires_at)` (empty emoji and text clear the status), then add it to `OUTPUTS`.
+To add an output, write a class in `now_playing.py` with `name`, `max_len`, `snapshot()` (returns `{"emoji", "text", "expires"}`) and `put(emoji, text, expires_at)` (empty emoji and text clear the status), then add it to `OUTPUTS`. Add its name to `SyncTarget.names` in `menubar/Model.swift` so it appears in the menu before it’s enabled.
 
 ## License
 

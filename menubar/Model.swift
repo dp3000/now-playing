@@ -9,12 +9,25 @@ let configURL = supportDir.appendingPathComponent("config.json")
 let logPath = NSString(string: "~/Library/Logs/now-playing.log").expandingTildeInPath
 let syncAgent = "gui/\(getuid())/com.\(NSUserName()).now-playing"
 
-struct OutputStatus: Identifiable {
+struct SyncTarget: Identifiable {
+    static let names = ["slack", "slack-tab", "slack-photo", "github", "x-tab"]
     let name: String
+    let enabled: Bool
     let note: String
     var id: String { name }
+    var menuTitle: String {
+        switch name {
+        case "slack": return "Slack Status (App)"
+        case "slack-tab": return "Slack Status (Chrome)"
+        case "slack-photo": return "Album Art as Slack Photo"
+        case "github": return "GitHub Status"
+        case "x-tab": return "X Profile"
+        default: return label
+        }
+    }
     var label: String {
         switch name {
+        case "x-tab": return "X profile"
         case "github": return "GitHub"
         case "slack-tab": return "Slack (tab)"
         case "slack-photo": return "Slack photo"
@@ -33,7 +46,9 @@ final class NowPlayingModel: ObservableObject {
     @Published var snapshot: PlayerSnapshot?
     @Published var artwork: NSImage?
     @Published var lyrics: Lyrics = .off
-    @Published var outputs: [OutputStatus] = []
+    @Published private(set) var targets: [SyncTarget] = []
+    @Published private(set) var pendingTarget: SyncTarget?
+    var outputs: [SyncTarget] { targets.filter(\.enabled) }
     @Published var now = Date()  // ticks while the popover or lyrics window is open; drives position + highlight
     @Published var lyricsOnTop: Bool = UserDefaults.standard.bool(forKey: "lyricsOnTop") {
         didSet { UserDefaults.standard.set(lyricsOnTop, forKey: "lyricsOnTop") }
@@ -51,7 +66,6 @@ final class NowPlayingModel: ObservableObject {
             loadLyrics()
         }
     }
-    @Published private(set) var slackPhotoEnabled: Bool = false
 
     private var anchor = Date()  // when `snapshot.position` was read
     private var lastPlayer: String?
@@ -65,7 +79,7 @@ final class NowPlayingModel: ObservableObject {
     init() {
         let cfg = readJSON(configURL)
         lyricsEnabled = cfg["lyrics"] as? Bool ?? false
-        slackPhotoEnabled = (cfg["outputs"] as? [String] ?? []).contains("slack-photo")
+        reloadTargets()
     }
 
     var position: Double {
@@ -159,8 +173,7 @@ final class NowPlayingModel: ObservableObject {
             anchor = nowDate
             now = nowDate
         }
-        outputs = readOutputs()
-        slackPhotoEnabled = (readJSON(configURL)["outputs"] as? [String] ?? []).contains("slack-photo")
+        reloadTargets()
         if let s = s {
             lastPlayer = s.player
             if artworkKey != s.trackKey {
@@ -202,9 +215,15 @@ final class NowPlayingModel: ObservableObject {
         }
     }
 
-    func readOutputs() -> [OutputStatus] {
+    func reloadTargets() {
+        // The config is authoritative even before the agent's first tick after a change.
+        let enabled = readJSON(configURL)["outputs"] as? [String] ?? []
         let outs = readJSON(stateURL)["outputs"] as? [String: [String: Any]] ?? [:]
-        return outs.keys.sorted().map { OutputStatus(name: $0, note: outs[$0]?["note"] as? String ?? "idle") }
+        let names = SyncTarget.names + enabled.filter { !SyncTarget.names.contains($0) }
+        targets = names.map { name in
+            SyncTarget(name: name, enabled: enabled.contains(name),
+                       note: outs[name]?["note"] as? String ?? "idle")
+        }
     }
 
     // MARK: controls
@@ -226,20 +245,61 @@ final class NowPlayingModel: ObservableObject {
         now = anchor
     }
 
-    func setSlackPhoto(_ enabled: Bool) {
-        guard enabled != slackPhotoEnabled else { return }
-        slackPhotoEnabled = enabled
-        let script = supportDir.appendingPathComponent("now_playing.py").path
-        guard FileManager.default.fileExists(atPath: script) else { return }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            p.arguments = [script, enabled ? "enable" : "disable", "slack-photo"]
-            try? p.run()
-            p.waitUntilExit()
-            if enabled { self?.syncNow() }
-            DispatchQueue.main.async { self?.outputs = self?.readOutputs() ?? [] }
+    func setEnabled(_ enabled: Bool, for target: SyncTarget) {
+        guard enabled != target.enabled else { return }
+        if enabled && target.name == "x-tab" {
+            let alert = NSAlert()
+            alert.messageText = "Sync your X profile automatically?"
+            alert.informativeText = "This publicly changes your photo and header through Chrome. X prohibits website automation and may suspend your account. Changing your photo may also affect verification."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Enable X Profile")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
+        runTargetCommand(enabled ? "enable" : "disable", for: target)
+    }
+
+    func syncNow(_ target: SyncTarget) {
+        runTargetCommand("sync", for: target)
+    }
+
+    private func runTargetCommand(_ command: String, for target: SyncTarget) {
+        guard pendingTarget == nil else { return }
+        pendingTarget = target
+        let script = supportDir.appendingPathComponent("now_playing.py").path
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let failure = Self.runScript(script, command: command, target: target.name)
+            DispatchQueue.main.async { [weak self] in
+                self?.pendingTarget = nil
+                self?.reloadTargets()
+                if let failure {
+                    let alert = NSAlert()
+                    if command == "enable", self?.outputs.contains(where: { $0.name == target.name }) == true {
+                        alert.messageText = "\(target.label) is enabled, but the first sync failed"
+                    } else {
+                        alert.messageText = "Couldn’t update \(target.label)"
+                    }
+                    alert.informativeText = failure
+                    alert.runModal()
+                }
+            }
+        }
+    }
+
+    private static func runScript(_ script: String, command: String, target: String) -> String? {
+        let process = Process()
+        let errors = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = [script, command, target] + (command == "enable" ? ["--sync"] : [])
+        process.standardError = errors
+        do {
+            try process.run()
+        } catch {
+            return error.localizedDescription
+        }
+        let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        guard process.terminationStatus != 0 else { return nil }
+        return message.split(separator: "\n").last.map(String.init) ?? "Check the Now Playing log."
     }
 
     func syncNow() {
