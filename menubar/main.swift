@@ -1,7 +1,7 @@
 // Menu bar companion for now_playing.py.
 //
 // - Shows the current track in the menu bar, updating instantly from the players' own
-//   track-change notifications, and kicks the sync agent on every change so Slack/GitHub
+//   track-change notifications, and kicks the sync agent on every change so enabled outputs
 //   update right away instead of on the next 20s tick.
 // - Left-click: mini player popover (artwork, progress, controls, synced lyrics), which can pop
 //   the lyrics out into their own resizable window (LyricsWindow.swift).
@@ -293,22 +293,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let menu = NSMenu()
         menu.addItem(disabled(currentTrack ?? "Nothing playing"))
         menu.addItem(.separator())
-        let outputs = model.readOutputs()
+        model.reloadTargets()
+        let outputs = model.outputs
         if outputs.isEmpty { menu.addItem(disabled("No status outputs")) }
         for o in outputs { menu.addItem(disabled("\(o.label): \(o.note)")) }
+        menu.addItem(.separator())
+
+        let targets = NSMenu()
+        targets.autoenablesItems = false
+        for target in model.targets {
+            let toggle = item(target.menuTitle, #selector(toggleTarget(_:)), "")
+            toggle.representedObject = target
+            toggle.state = target.enabled ? .on : .off
+            toggle.isEnabled = model.pendingTarget == nil
+            targets.addItem(toggle)
+        }
+        menu.addItem(withTitle: "Sync Targets", action: nil, keyEquivalent: "").submenu = targets
+
+        if let target = model.pendingTarget {
+            menu.addItem(disabled("Updating \(target.label)…"))
+        } else if outputs.isEmpty {
+            menu.addItem(disabled("Sync Status Now"))
+        } else {
+            let sync = NSMenu()
+            sync.addItem(item("All Enabled Targets", #selector(syncNow), "s"))
+            sync.addItem(.separator())
+            for target in outputs {
+                let action = item(target.menuTitle, #selector(syncTarget(_:)), "")
+                action.representedObject = target
+                sync.addItem(action)
+            }
+            menu.addItem(withTitle: "Sync Status Now", action: nil, keyEquivalent: "").submenu = sync
+        }
+        if outputs.contains(where: { $0.name == "x-tab" }) {
+            menu.addItem(item("Show X Profile Images", #selector(openXImages), ""))
+        }
         menu.addItem(.separator())
         let lyrics = item("Show Lyrics", #selector(toggleLyrics), "")
         lyrics.state = model.lyricsEnabled ? .on : .off
         menu.addItem(lyrics)
-        let slackPhoto = item("Album Art as Slack Photo", #selector(toggleSlackPhoto), "")
-        let slackPhotoOn = (readJSON(configURL)["outputs"] as? [String] ?? []).contains("slack-photo")
-        slackPhoto.state = slackPhotoOn ? .on : .off
-        menu.addItem(slackPhoto)
-        if outputs.contains(where: { $0.name == "x-tab" }) {
-            menu.addItem(item("Show X Profile Images", #selector(openXImages), ""))
-        }
         menu.addItem(item("Pop Out Lyrics", #selector(popOutLyrics), "o"))
-        menu.addItem(item("Sync Status Now", #selector(syncNow), "s"))
         menu.addItem(item("Open Log", #selector(openLog), "l"))
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Now Playing", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
@@ -321,9 +345,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func toggleLyrics() { model.lyricsEnabled.toggle() }
-    @objc private func toggleSlackPhoto() {
-        let cur = (readJSON(configURL)["outputs"] as? [String] ?? []).contains("slack-photo")
-        model.setSlackPhoto(!cur)
+    @objc private func toggleTarget(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? SyncTarget else { return }
+        model.setEnabled(!target.enabled, for: target)
+    }
+    @objc private func syncTarget(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? SyncTarget else { return }
+        model.syncNow(target)
     }
     @objc private func syncNow() { model.syncNow() }
     @objc private func openXImages() {

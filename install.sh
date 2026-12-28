@@ -138,7 +138,7 @@ if command -v swiftc >/dev/null && swiftc -O "$DIR"/menubar/*.swift -o "$BAR_BIN
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSAppleEventsUsageDescription</key>
-  <string>Now Playing reads the current song's position and artwork, and sends play, pause and skip, to Music and Spotify.</string>
+  <string>Now Playing reads and controls playback in Music and Spotify. For browser sync, it uses signed-in Chrome tabs to update your status or profile.</string>
 </dict>
 </plist>
 EOF

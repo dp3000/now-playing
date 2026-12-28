@@ -171,13 +171,31 @@ struct PopoverView: View {
             .foregroundStyle(.secondary)
             .help("Pop out lyrics into their own window")
             Menu {
+                Menu("Sync Targets") {
+                    ForEach(model.targets) { target in
+                        Toggle(target.menuTitle, isOn: Binding(
+                            get: { target.enabled },
+                            set: { model.setEnabled($0, for: target) }
+                        ))
+                    }
+                }
+                .disabled(model.pendingTarget != nil)
+                if let target = model.pendingTarget {
+                    Text("Updating \(target.label)…")
+                } else {
+                    Menu("Sync Status Now") {
+                        Button("All Enabled Targets", action: model.syncNow)
+                            .keyboardShortcut("s")
+                        Divider()
+                        ForEach(model.outputs) { target in
+                            Button(target.menuTitle) { model.syncNow(target) }
+                        }
+                    }
+                    .disabled(model.outputs.isEmpty)
+                }
+                Divider()
                 Toggle("Show Lyrics", isOn: $model.lyricsEnabled)
-                Toggle("Album Art as Slack Photo", isOn: Binding(
-                    get: { model.slackPhotoEnabled },
-                    set: { model.setSlackPhoto($0) }
-                ))
                 Button("Pop Out Lyrics") { model.popOut?() }
-                Button("Sync Status Now", action: model.syncNow)
                 Button("Open Log", action: model.openLog)
                 Divider()
                 Button("Quit Now Playing") { NSApp.terminate(nil) }

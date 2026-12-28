@@ -33,6 +33,12 @@ The background jobs run copies installed in `~/Library/Application Support/now-p
 
 ### Choose outputs
 
+Right-click 🎶 or open **⋯** in the mini player. Under **Sync Targets**, check each destination you want to update automatically. Turning one on also runs a sync for that target. Turning it off asks Now Playing to clear or restore what it changed there. Slack status and album art are independent. Choose one Slack status connection, either the app or Chrome.
+
+Under **Sync Status Now**, choose one enabled target or **All Enabled Targets**. This leaves your automatic sync choices unchanged. The usual protections for manual statuses, short pauses and X update limits still apply.
+
+For first-time setup, use the commands below to grant access where needed. [Pair X](#x-profile-via-chrome) before enabling it.
+
 ```bash
 ./install.sh enable github       # uses the GitHub CLI; grants it the `user` scope once
 ./install.sh enable slack        # needs your own Slack app (see below); signs you in
@@ -84,7 +90,7 @@ By default it restores whatever profile photo you already had in Slack (and noti
 ./install.sh photo reset                  # go back to backing up your current Slack profile photo
 ```
 
-You can also toggle **Album Art as Slack Photo** from the 🎶 menu bar menu.
+You can also toggle **Sync Targets → Album Art as Slack Photo** from the 🎶 menu.
 
 ### X profile via Chrome
 
@@ -125,7 +131,7 @@ GitHub uses your existing `gh` login (`brew install gh && gh auth login`). Setti
 |---|---|
 | Mini player | **Click** 🎶 for artwork, progress, previous / play-pause / next and lyrics (click a line to jump there). The first time, macOS asks to let **Now Playing** control Music. Click OK. |
 | Lyrics window | Click the pop-out button in the mini player's footer, or choose **Pop Out Lyrics**, for a resizable window of large, high-contrast lyrics. The text resizes with the window and the sung part fills gold. A footer shows the album artwork, song info, playback controls and a **keep on top** pin. Full screen works too. |
-| Menu | **Right-click** 🎶 (or use ⋯ in the mini player) for each output's status, **Show Lyrics**, **Pop Out Lyrics**, **Sync Status Now**, **Open Log** and **Quit**. Quit stays quit until next login or `./install.sh`. |
+| Menu | **Right-click** 🎶 (or use ⋯ in the mini player) for [**Sync Targets** and **Sync Status Now**](#choose-outputs), **Show Lyrics**, **Pop Out Lyrics**, **Open Log** and **Quit**. Quit stays quit until next login or `./install.sh`. |
 | Logs | `tail -f ~/Library/Logs/now-playing.log` |
 | Sign in to Slack again | `./install.sh login` (you'll get a notification if needed) |
 | Update | `git pull && ./install.sh` (rebuilds the menu bar app) |
@@ -175,7 +181,7 @@ Running it is your opt-in to lyrics lookups (same LRCLIB source and cache as the
 
 ## Adding an output
 
-To add an output, write a class in `now_playing.py` with `name`, `max_len`, `snapshot()` (returns `{"emoji", "text", "expires"}`) and `put(emoji, text, expires_at)` (empty emoji and text clear the status), then add it to `OUTPUTS`.
+To add an output, write a class in `now_playing.py` with `name`, `max_len`, `snapshot()` (returns `{"emoji", "text", "expires"}`) and `put(emoji, text, expires_at)` (empty emoji and text clear the status), then add it to `OUTPUTS`. Add its name to `SyncTarget.names` in `menubar/Model.swift` so it appears in the menu before it’s enabled.
 
 ## License
 
