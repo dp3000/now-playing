@@ -304,6 +304,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let slackPhotoOn = (readJSON(configURL)["outputs"] as? [String] ?? []).contains("slack-photo")
         slackPhoto.state = slackPhotoOn ? .on : .off
         menu.addItem(slackPhoto)
+        if outputs.contains(where: { $0.name == "x-tab" }) {
+            menu.addItem(item("Show X Profile Images", #selector(openXImages), ""))
+        }
         menu.addItem(item("Pop Out Lyrics", #selector(popOutLyrics), "o"))
         menu.addItem(item("Sync Status Now", #selector(syncNow), "s"))
         menu.addItem(item("Open Log", #selector(openLog), "l"))
@@ -323,6 +326,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         model.setSlackPhoto(!cur)
     }
     @objc private func syncNow() { model.syncNow() }
+    @objc private func openXImages() {
+        NSWorkspace.shared.open(supportDir.appendingPathComponent("X Profile"))
+    }
     @objc private func openLog() { model.openLog() }
 
     private func disabled(_ title: String) -> NSMenuItem {

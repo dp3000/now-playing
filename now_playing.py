@@ -8,7 +8,7 @@ Usage:
     now_playing.py login           Sign in with Slack (opens browser) and store your token in Keychain
     now_playing.py logout          Clear your Slack status and remove your token from Keychain
     now_playing.py outputs         Show which outputs are enabled
-    now_playing.py enable NAME     Enable an output (slack, slack-tab, slack-photo, github)
+    now_playing.py enable NAME     Enable an output (slack, slack-tab, slack-photo, github, x-tab)
     now_playing.py disable NAME    Disable an output (clears the status/photo it set)
     now_playing.py overwrite on|off   Replace a status you set while music plays, restoring it after
     now_playing.py photo [IMAGE|reset]
@@ -32,6 +32,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+
+from x_profile import XProfile
 
 # --- Slack app: create your own from slack-app-manifest.json (see the README), then run
 #   now_playing.py slack-app CLIENT_ID [TEAM_ID]
@@ -864,7 +866,8 @@ class SlackPhoto:
         }
 
 
-OUTPUTS = {o.name: o for o in (Slack(), SlackTab(), SlackPhoto(), GitHub())}
+X_PROFILE = XProfile(SUPPORT_DIR, track_artwork, current_track)
+OUTPUTS = {o.name: o for o in (Slack(), SlackTab(), SlackPhoto(), GitHub(), X_PROFILE)}
 
 
 def overwrite_enabled():
@@ -1059,7 +1062,10 @@ def clear_output(name):
     """Clear the status/photo we set on `name`, if it's still ours."""
     out = OUTPUTS[name]
     st = read_json(STATE_FILE, {}).get("outputs", {}).get(name, {})
-    if hasattr(out, "sync_track"):
+    if name == "x-tab":
+        # On failure keep the recovery journal and allow only restoration attempts.
+        X_PROFILE.restore()
+    elif hasattr(out, "sync_track"):
         if st.get("showing"):
             try:
                 out.sync_track(None, st, int(time.time()), overwrite_enabled(), immediate=True)
@@ -1118,6 +1124,12 @@ def photo_cmd(rest):
 def set_enabled(name, on):
     if name not in OUTPUTS:
         sys.exit(f"Unknown output '{name}'. Choose from: {', '.join(OUTPUTS)}")
+    if on and name == "x-tab":
+        cfg = X_PROFILE.settings()
+        X_PROFILE.originals(cfg)
+        if not X_PROFILE.binary.exists():
+            sys.exit("Run ./install.sh to build XArtwork first")
+        X_PROFILE.set_restore_only(False)
     outs = [o for o in enabled_outputs() if o != name] + ([name] if on else [])
     if not on:
         clear_output(name)
@@ -1130,6 +1142,17 @@ def main():
     cmd = args[0]
     if cmd == "sync":
         sync()
+    elif cmd == "x-pair" and len(args) == 4:
+        X_PROFILE.pair(*args[1:])
+        print("Originals saved. Use ./install.sh enable x-tab to start automatic public updates.")
+    elif cmd == "x-resolve" and len(args) == 2 and args[1] in ("unchanged", "applied"):
+        X_PROFILE.resolve(args[1])
+        print("Recorded the verified X profile state.")
+    elif cmd == "x-preview":
+        track = current_track()
+        if not track or not X_PROFILE.render(track):
+            sys.exit("No track or no artwork available")
+        print(X_PROFILE.home / "Current")
     elif cmd == "login":
         login()
     elif cmd == "logout":

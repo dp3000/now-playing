@@ -15,6 +15,7 @@ struct OutputStatus: Identifiable {
     var id: String { name }
     var label: String {
         switch name {
+        case "x-tab": return "X profile"
         case "github": return "GitHub"
         case "slack-tab": return "Slack (tab)"
         case "slack-photo": return "Slack photo"

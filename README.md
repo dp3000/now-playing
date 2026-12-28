@@ -4,6 +4,7 @@ Shows the track playing in Apple Music or Spotify on your Mac in:
 
 - **Slack status**: `:notes: Song — Artist` (🎶)
 - **Slack profile photo**: sets your profile pic to the current song's album artwork, reverting to your original photo when the music stops
+- **X profile** (optional, [read the risks first](#x-profile-via-chrome)): album artwork as your photo and a title-and-artist header
 - **GitHub status**: the same, on your profile, PRs and hovercards
 - **Your menu bar**: instant. Click it for a **mini player** with artwork, play/pause/skip and optional **synced lyrics**
 - **Your terminal**: `./lyrics.py`, big, high-contrast lyrics that fill gold as they're sung
@@ -11,8 +12,8 @@ Shows the track playing in Apple Music or Spotify on your Mac in:
 Turn on whichever outputs you like. Each one:
 - Leaves your own statuses alone by default. If you've set "In a meeting" or "OOO", it pauses until you clear it. Turn on [overwrite](#overwrite-your-own-statuses) to show the song anyway and get your status back when the music stops.
 - Never launches Music or Spotify by itself.
-- Expires its status after 10 minutes, so nothing sticks around if your Mac sleeps.
-- Runs locally. Your Mac talks only to Slack and GitHub, and tokens stay in your Keychain.
+- Slack and GitHub text statuses expire after 10 minutes. Profile photos and headers have no automatic server expiry.
+- Runs locally. Slack OAuth tokens stay in Keychain. The optional browser outputs use your signed-in tabs. Artwork and lyrics lookups are described below.
 
 ## Install
 
@@ -84,6 +85,27 @@ By default it restores whatever profile photo you already had in Slack (and noti
 ```
 
 You can also toggle **Album Art as Slack Photo** from the 🎶 menu bar menu.
+
+### X profile via Chrome
+
+**Account risk.** [X’s automation rules](https://help.x.com/en/rules-and-policies/x-automation) prohibit scripting its website and warn of permanent suspension. Leave `x-tab` off to avoid that risk. [Changing your photo can also affect verification](https://help.x.com/en/managing-your-account/about-x-bluecheck).
+
+For a local preview, run `./install.sh x-preview` while a song is playing. The app writes a 400×400 Avatar.jpg and a 1500×500 Header.jpg under `~/Library/Application Support/now-playing/X Profile/Current`. The title and artist appear in the header because X has no separate status field. The local preview requires no X account.
+
+For the opt-in live mode, keep your own profile open at exactly `https://x.com/YOUR_HANDLE` in a dedicated, signed-in Google Chrome tab, with X in English. This mode uses **View → Developer → Allow JavaScript from Apple Events**. That Chrome-wide setting lets other apps with Chrome Automation permission script any tab. macOS may ask separately for Automation access to Chrome. Save both original profile images as JPEGs first. Pairing records the visible IDs and saves local copies. It requires both a photo and a banner.
+
+```bash
+./install.sh
+./install.sh x-pair YOUR_HANDLE /path/to/original-avatar.jpg /path/to/original-header.jpg
+./install.sh enable x-tab     # automatic public changes to both images
+./install.sh disable x-tab    # restore before disabling
+```
+
+The app checks playback again before an edit, skips brief pauses, and limits playing-track changes to one per minute. It reuses the avatar on consecutive tracks with the same cover. It uses the visible photo pickers and Save button. It never posts, edits your bio, or reads X session tokens. It sends track metadata to Apple for streamed artwork when necessary. Only share covers you have rights to use.
+
+Right-click the music notes for sync status and **Show X Profile Images**. After a pause of about 20–40 seconds the app tries to restore both originals. **There is no server expiry.** A sleeping Mac, missing tab, or closed browser delays restoration. Keep Chrome open on your profile until restoration completes. Quitting the menu bar does not stop the sync job. If disabling fails because the tab is unavailable, further song uploads stop and the job retries restoration only. Reopen the profile, then repeat `./install.sh disable x-tab` to finish removing the output.
+
+A changed image ID or an uncertain save stops further writes. Check the actual profile and the log. With an uncertain save, visually compare both images on the profile with the two in Current or Originals. After confirming a timed-out edit on a freshly loaded profile, use `./install.sh x-resolve applied` if the full change appeared or `./install.sh x-resolve unchanged` if nothing changed. These commands verify the IDs before recording your decision. They do not upload images. If needed, manually restore from `~/Library/Application Support/now-playing/X Profile/Originals` in Chrome. Backups are retained on uninstall.
 
 ### Overwrite your own statuses
 
