@@ -60,6 +60,51 @@ class TestSyncTargets(unittest.TestCase):
         self.github.snapshot.assert_not_called()
         self.photo.sync_track.assert_not_called()
 
+    def test_blocked_x_sync_fails_only_when_targeted(self):
+        editor = Mock()
+        profile = app.XProfile(app.SUPPORT_DIR, Mock(), self.current, editor)
+        app.OUTPUTS["x-tab"] = profile
+        app.write_json(app.CONFIG_FILE, {"outputs": ["x-tab"]})
+        for gate, reason in [({"pending": {"track": "previous"}}, "last save"),
+                             ({"retry": 9999999900, "note": "paused — offline"}, "offline")]:
+            with self.subTest(gate=gate):
+                app.write_json(app.STATE_FILE, {"outputs": self.states})
+                cfg = {"active": True, **gate}
+                profile.persist(cfg)
+                with self.assertRaisesRegex(SystemExit, reason):
+                    self.command("sync", "x-tab")
+                states = self.states_on_disk()
+                self.assertIn(reason, states["x-tab"]["note"])
+                self.assertNotIn("blocked", states["x-tab"])
+                self.assertEqual(states["slack-photo"], self.states["slack-photo"])
+                self.command()  # The periodic job should only record the same note.
+                self.assertEqual(self.states_on_disk()["x-tab"], states["x-tab"])
+                self.assertEqual(profile.settings(), cfg)
+                editor.assert_not_called()
+
+    def test_preview_preserves_both_images_of_an_unconfirmed_save(self):
+        profile = app.XProfile(app.SUPPORT_DIR, lambda track: b"cover", self.current)
+        profile.persist({"pending": {"track": "unconfirmed"}})
+        current = profile.home / "Current"
+        current.mkdir()
+        names = ("Avatar.jpg", "Header.jpg")
+        for name in names:
+            (current / name).write_bytes(b"pending")
+
+        def render(argv, **kwargs):
+            for name in names:
+                (Path(argv[2]) / name).write_bytes(b"preview")
+
+        self.track.update(title="Song", artist="Artist")
+        with patch.object(app, "X_PROFILE", profile), patch("x_profile.subprocess.run", side_effect=render), \
+                patch("builtins.print") as output:
+            app.run_command(["x-preview"])
+        output.assert_called_once_with(profile.home / "Preview")
+        for name in names:
+            self.assertEqual((current / name).read_bytes(), b"pending")
+            self.assertEqual((profile.home / "Preview" / name).read_bytes(), b"preview")
+        self.assertEqual(profile.settings()["pending"]["track"], "unconfirmed")
+
     def test_invalid_or_disabled_target_never_falls_back_to_sync_all(self):
         for args in [("sync", "slack"), ("sync", "unknown"), ("sync", "github", "x-tab")]:
             with self.subTest(args=args), self.assertRaises(SystemExit):

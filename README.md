@@ -96,7 +96,7 @@ You can also toggle **Sync Targets → Album Art as Slack Photo** from the 🎶 
 
 **Account risk.** [X’s automation rules](https://help.x.com/en/rules-and-policies/x-automation) prohibit scripting its website and warn of permanent suspension. Leave `x-tab` off to avoid that risk. [Changing your photo can also affect verification](https://help.x.com/en/managing-your-account/about-x-bluecheck).
 
-For a local preview, run `./install.sh x-preview` while a song is playing. The app writes a 400×400 Avatar.jpg and a 1500×500 Header.jpg under `~/Library/Application Support/now-playing/X Profile/Current`. The title and artist appear in the header because X has no separate status field. The local preview requires no X account.
+For a local preview, run `./install.sh x-preview` while a song is playing. The app writes a 400×400 Avatar.jpg and a 1500×500 Header.jpg under `~/Library/Application Support/now-playing/X Profile/Preview`. Previews leave the images in `Current` intact so you can verify an unconfirmed save. The title and artist appear in the header because X has no separate status field. The local preview requires no X account.
 
 For the opt-in live mode, sign in to X in a regular Google Chrome window with X in English. This mode uses **View → Developer → Allow JavaScript from Apple Events**. That Chrome-wide setting lets other apps with Chrome Automation permission script any tab. macOS may ask separately for Automation access to Chrome. Save both original profile images as JPEGs first. Pairing records the visible IDs and saves local copies. It requires both a photo and a banner.
 

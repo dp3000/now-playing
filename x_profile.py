@@ -187,7 +187,7 @@ class XProfile:
             raise RuntimeError("Original X files have changed. Restore the backup before syncing")
         return data
 
-    def render(self, track):
+    def render(self, track, *, preview=False):
         cover = self.artwork(track)
         if not cover:
             return None
@@ -198,8 +198,10 @@ class XProfile:
             subprocess.run([str(self.binary), str(source), folder, track["title"], track["artist"]],
                            check=True, capture_output=True, timeout=15)
             files = {k: (Path(folder) / f).read_bytes() for k, f in FIELDS.items()}
+        # Current may be the only copy of a pending save the user needs to verify.
+        destination = self.home / ("Preview" if preview else "Current")
         for field, data in files.items():
-            write_private(self.home / "Current" / FIELDS[field], data)
+            write_private(destination / FIELDS[field], data)
         return files
 
     @staticmethod
@@ -220,13 +222,14 @@ class XProfile:
             if cfg.get("pending"):
                 if immediate:
                     raise RuntimeError("Unconfirmed X edit. Check your profile before resuming")
-                return {"note": "paused — check X before resolving the last save", "showing": cfg["active"]}
+                return {"note": "paused — check X before resolving the last save",
+                        "showing": cfg["active"], "blocked": True}
             if cfg.get("restore_only") and not immediate:
                 if not cfg["active"]:
                     return {"note": "restored — sync stopped", "showing": False}
                 track = None
             if not immediate and now < cfg.get("retry", 0):
-                return {**st, "note": cfg.get("note", "waiting")}
+                return {**st, "note": cfg.get("note", "paused — waiting to retry X sync"), "blocked": True}
             try:
                 return self.sync_locked(track, st, now, immediate, cfg)
             except Exception as e:
@@ -278,7 +281,7 @@ class XProfile:
             self.persist(cfg)
             cfg["images"] = chrome.save(list(changes))
             cfg.pop("pending")
-            cfg["saved"] = now
+            cfg["saved"] = time.time()
         cfg.pop("missing", None)
         cfg.pop("missing_until", None)
         cfg.update(track=key, active=bool(track), hashes=hashes, retry=0)
@@ -298,7 +301,7 @@ class XProfile:
             changed = {k for k in FIELDS if actual[k] != cfg["images"][k]}
             if outcome == "applied" and changed == set(pending["fields"]):
                 cfg.update(images=actual, track=pending["track"], active=bool(pending["track"]),
-                           hashes=pending["hashes"], saved=int(time.time()))
+                           hashes=pending["hashes"], saved=time.time())
             elif outcome != "unchanged" or changed:
                 raise RuntimeError("Image IDs do not match that outcome. No changes made")
             del cfg["pending"]

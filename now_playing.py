@@ -951,6 +951,9 @@ def sync(target=None):
         try:
             if hasattr(out, "sync_track"):
                 new_outs[name] = out.sync_track(track_info, st, now, overwrite)
+                # A blocked attempt is a menu error, but the agent only needs the note.
+                if new_outs[name].pop("blocked", False) and target is not None:
+                    failure = new_outs[name]["note"]
             else:
                 new_outs[name] = update_output(out, track, st, now, overwrite)
         except AuthError as e:
@@ -1169,9 +1172,9 @@ def run_command(args):
         print("Recorded the verified X profile state.")
     elif cmd == "x-preview":
         track = current_track()
-        if not track or not X_PROFILE.render(track):
+        if not track or not X_PROFILE.render(track, preview=True):
             sys.exit("No track or no artwork available")
-        print(X_PROFILE.home / "Current")
+        print(X_PROFILE.home / "Preview")
     elif cmd == "login":
         login()
     elif cmd == "logout":

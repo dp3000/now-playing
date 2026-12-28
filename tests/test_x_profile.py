@@ -96,7 +96,8 @@ class TestProfile(unittest.TestCase):
 
     def sync(self, t, at):
         self.current.return_value = t
-        self.state = self.x.sync_track(t, self.state, at)
+        with patch("x_profile.time.time", return_value=at):
+            self.state = self.x.sync_track(t, self.state, at)
         return self.state
 
     def play(self):
@@ -114,6 +115,23 @@ class TestProfile(unittest.TestCase):
         self.x.render.return_value = dict(COVER, header=b"two")
         self.sync(NEXT, 195)
         self.assertEqual(self.editor.stage.call_args.args[1], {"header": b"two"})
+
+    def test_cooldown_starts_when_the_save_is_confirmed(self):
+        self.sync(SONG, 100)
+        with patch("x_profile.time.time", return_value=120) as clock:
+            def slow_save(fields):
+                clock.return_value = 135
+                return self.save(fields)
+            self.editor.save.side_effect = slow_save
+            self.state = self.x.sync_track(SONG, self.state, 120)
+        self.assertEqual(self.x.settings()["saved"], 135)
+        self.editor.save.side_effect = self.save
+        self.x.render.return_value = dict(COVER, header=b"two")
+        self.sync(NEXT, 150)
+        self.sync(NEXT, 194)
+        self.editor.save.assert_called_once()
+        self.sync(NEXT, 195)
+        self.assertEqual(self.editor.save.call_count, 2)
 
     def test_failed_upload_remembers_the_stranded_editor_until_success(self):
         self.editor.tab = "97"

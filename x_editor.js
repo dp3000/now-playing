@@ -77,12 +77,20 @@ function xEditor({action, handle, session, ...args}) {
   }
   if (action === "open") {
     if (editor || dialogs().length || !same(assets(),args.before)) return fail("Profile changed before editing");
+    // A previous poll may have timed out without getting a chance to finish.
+    window[key]?.cleanup?.();
     const tx = {session, before:args.before, changed:[], submitted:false, touched:false};
     // Never save if the person using Chrome interacts with the editor during our transaction.
     tx.guard = event => {
       if (event.isTrusted && !tx.submitted && event.target.closest?.('[role="dialog"]')) tx.touched = true;
     };
-    for (const type of ["pointerdown","keydown","paste"]) document.addEventListener(type, tx.guard, true);
+    const events = ["pointerdown","keydown","paste"];
+    tx.cleanup = () => {
+      tx.restore?.();
+      for (const type of events) document.removeEventListener(type, tx.guard, true);
+      if (window[key] === tx) delete window[key];
+    };
+    for (const type of events) document.addEventListener(type, tx.guard, true);
     window[key] = tx;
     backgroundFrames(tx);
     edit.click();
@@ -90,30 +98,23 @@ function xEditor({action, handle, session, ...args}) {
   }
   const tx = window[key];
   if (!tx || tx.session !== session) return fail("Lost the X edit session");
-  const finish = () => {
-    tx.restore?.();
-    for (const type of ["pointerdown","keydown","paste"]) document.removeEventListener(type, tx.guard, true);
-    delete window[key];
+  const abort = error => {
+    tx.cleanup();
+    return fail(error);
   };
-  if (tx.touched) {
-    finish();
-    return fail("User took over the X editor. No save attempted");
-  }
+  if (tx.touched) return abort("User took over the X editor. No save attempted");
   if (action === "confirmed") {
-    if (!tx.submitted) return fail("Not submitted");
+    if (!tx.submitted) return abort("Not submitted");
     const after = assets();
     const notice = [...document.querySelectorAll('[role="alert"],[role="status"],[data-testid="toast"],[aria-live="assertive"],[aria-live="polite"]')]
       .flatMap(e => e.innerText.split("\n"))
       .find(text => /failed|error|limit|wrong|unable|try again|could not|not allowed|too many|forbidden|not permitted|can.t (?:save|update|change)|cannot/i.test(text));
-    if (editor && notice) {
-      finish();
-      return fail("X: " + notice.slice(0, 120));
-    }
+    if (editor && notice) return abort("X: " + notice.slice(0, 120));
     if (editor || dialogs().length || !after) return wait();
     if (!tx.changed.every(k => after[k] !== tx.before[k])) return wait();
     if (["avatar","header"].some(k => !tx.changed.includes(k) && after[k] !== tx.before[k]))
-      return fail("Unexpected profile change after saving");
-    finish();
+      return abort("Unexpected profile change after saving");
+    tx.cleanup();
     return ok({images:after});
   }
   const dlg = dialogs().find(d => d.querySelector('input[type=file][aria-label="Add avatar photo"]'));
@@ -122,11 +123,11 @@ function xEditor({action, handle, session, ...args}) {
   const save = button(dlg, "Save");
   if (action === "ready") {
     if (!save || !dlg.querySelector('img[alt="@' + handle + '"]')) return wait();
-    if (!save.disabled && save.getAttribute("aria-disabled") !== "true") return fail("X has unsaved changes");
+    if (!save.disabled && save.getAttribute("aria-disabled") !== "true") return abort("X has unsaved changes");
     tx.original = form();
     return ok();
   }
-  if (!tx.original || form() !== tx.original || tx.submitted) return fail("X profile form changed");
+  if (!tx.original || form() !== tx.original || tx.submitted) return abort("X profile form changed");
   // Require each new image to be loaded in the editor before moving on.
   const preview = field => [...dlg.querySelectorAll('img')].some(img =>
     img.src.startsWith("blob:") && img.complete && img.naturalWidth > 0 &&
@@ -136,7 +137,7 @@ function xEditor({action, handle, session, ...args}) {
     if (apply || tx.pending || !tx.changed.every(preview)) return wait();
     const label = args.field === "avatar" ? "Add avatar photo" : "Add banner photo";
     const field = dlg.querySelector('input[type=file][aria-label="' + label + '"]');
-    if (!field) return fail("Missing X image picker");
+    if (!field) return abort("Missing X image picker");
     const bytes = Uint8Array.from(atob(args.image), c=>c.charCodeAt(0));
     const files = new DataTransfer();
     files.items.add(new File([bytes], args.field + ".jpg", {type:"image/jpeg"}));
@@ -155,12 +156,12 @@ function xEditor({action, handle, session, ...args}) {
   if (action === "staged" || action === "save") {
     if (apply || !tx.changed.every(preview) || !save || save.disabled || save.getAttribute("aria-disabled")==="true") return wait();
     if (tx.pending || !tx.changed.length || tx.changed.join() !== args.fields.join())
-      return fail("Incorrect X images staged");
+      return abort("Incorrect X images staged");
     if (action === "save") {
       tx.submitted = true;
       save.click();
     }
     return ok();
   }
-  return fail("Unknown editor action");
+  return abort("Unknown editor action");
 }
