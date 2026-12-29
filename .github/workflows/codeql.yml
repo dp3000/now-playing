@@ -1,0 +1,36 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '19 8 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  swift:
+    name: Analyze Swift
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@faf3e3d1797bc5b1e86869552ce4a683cbc8d678 # v4.39.7
+        with:
+          languages: swift
+          build-mode: manual
+      # The app uses swiftc directly. Compile once for the runner without signing or running the app.
+      - name: Compile the app and icon generator
+        run: |
+          swiftc -target "$(uname -m)-apple-macosx13.0" menubar/*.swift -o "$RUNNER_TEMP/NowPlaying"
+          swiftc menubar/Artwork.swift build-tools/Icon.swift -o "$RUNNER_TEMP/icon"
+      - uses: github/codeql-action/analyze@faf3e3d1797bc5b1e86869552ce4a683cbc8d678 # v4.39.7
+        with:
+          category: /language:swift
