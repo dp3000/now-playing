@@ -1,13 +1,12 @@
 {
   "display_information": {
     "name": "Now Playing",
-    "description": "Syncs the song I'm listening to into my Slack status and profile photo"
+    "description": "Sync your Apple Music song title and album art to your Slack status and profile photo from your Mac.",
+    "background_color": "#201633"
   },
   "oauth_config": {
-    "redirect_urls": ["http://localhost:8977/callback"],
-    "scopes": {
-      "user": ["users.profile:read", "users.profile:write"]
-    },
+    "redirect_urls": ["io.github.dp3000.nowplaying://slack/callback"],
+    "scopes": { "user": ["users.profile:read", "users.profile:write"] },
     "pkce_enabled": true
   },
   "settings": {
