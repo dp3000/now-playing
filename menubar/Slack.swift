@@ -93,11 +93,11 @@ struct Session: Codable {
 }
 
 enum Keychain {
-    private static let query: JSON = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "io.github.dp3000.nowplaying.slack",
-        kSecAttrAccount as String: "current"
-    ]
+    private static var query: JSON {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "io.github.dp3000.nowplaying.slack",
+         kSecAttrAccount as String: "current"]
+    }
 
     static func load() throws -> Session? {
         var item: CFTypeRef?
