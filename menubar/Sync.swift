@@ -197,7 +197,8 @@ final class Sync {
         let hash = digest(cover)
         if state.backup?.cover == hash { return nil }
         if now.timeIntervalSince(lastPhotoChange) < 10 { return "Waiting to update artwork" }
-        if state.backup == nil {
+        var pending = state.backup
+        if pending == nil {
             let original: Data?
             if profile.isDefault {
                 original = nil
@@ -209,10 +210,13 @@ final class Sync {
             guard current() else { return nil }
             let fresh = try await client.profile()
             guard fresh.avatar == profile.avatar, current() else { return "Checking your photo again…" }
-            state.backup = Backup(original: original, initial: profile.avatar)
+            pending = Backup(original: original, initial: profile.avatar)
         }
-        state.backup?.pending = true
-        try save(state) // durable backup before any photo upload
+        pending?.pending = true
+        var next = state
+        next.backup = pending
+        try save(next) // durable backup before any photo upload
+        state = next
         var uploaded: String?
         do {
             uploaded = try await client.photo(cover)
@@ -237,8 +241,10 @@ final class Sync {
     func resolvePhoto(restore: Bool) async throws {
         guard let backup = state.backup, backup.pending else { return }
         if restore { _ = try await client.photo(backup.original) }
-        state.backup = nil
-        state.choices.art = false
-        try save(state)
+        var next = state
+        next.backup = nil
+        next.choices.art = false
+        try save(next)
+        state = next
     }
 }

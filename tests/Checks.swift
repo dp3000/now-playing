@@ -161,6 +161,7 @@ struct Checks {
         await mustFail({ _ = try await restarted.update(song: nil, cover: nil) { true } }, "Unknown avatar protected on restart")
         try await restarted.resolvePhoto(restore: true)
         check(client.photos.last! == Data([1]) && !durable.needsRestore, "Explicit recovery keeps saved photo until restoration")
+        try await checkBackupPersistence(track, artwork)
         check(Status.music(String(repeating: "🎧", count: 150), now: 0).title.utf16.count <= 100, "Slack title length including emoji")
         let wrong: JSON = ["artistName": "Other", "collectionName": "Dawn", "artworkUrl100": "https://is1.mzstatic.com/100x100bb.jpg"]
         check(Music.artworkURL(in: [wrong], for: track, entity: "album") == nil, "Ignore unrelated album covers")
@@ -168,6 +169,33 @@ struct Checks {
         let source = CGImageSourceCreateWithData(jpeg as CFData, nil)!
         let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
         check(image.width == 640 && image.height == 640, "Slack photo encoding")
+    }
+
+    @MainActor static func checkBackupPersistence(_ track: Song, _ artwork: Data) async throws {
+        let client = FakeSlack()
+        var disk = SyncState(account: "T1/U1", choices: Preferences(title: false, art: true), started: true)
+        var writable = false
+        let sync = Sync(client: client, state: disk) { next in
+            guard writable else { throw CocoaError(.fileWriteOutOfSpace) }
+            disk = next
+        }
+        @MainActor func upload() async throws {
+            _ = try await sync.update(song: track, cover: artwork) { true }
+        }
+        await mustFail({ try await upload() }, "Report an unwritable photo backup")
+        check(client.photos.isEmpty && sync.state.backup == nil && disk.backup == nil,
+              "A failed backup never uploads or asks to resolve a nonexistent change")
+        writable = true
+        client.timeout = true
+        await mustFail({ try await upload() }, "Retry after storage recovers can reach Slack")
+        writable = false
+        await mustFail({ try await sync.resolvePhoto(restore: false) }, "Report an unwritable recovery decision")
+        check(sync.state.backup?.pending == true && disk.backup?.pending == true,
+              "Keep the pending backup until the decision is saved")
+        writable = true
+        try await sync.resolvePhoto(restore: false)
+        check(!disk.needsRestore && !disk.choices.art && client.photos == [artwork],
+              "Retrying Keep Current Photo commits the decision without another upload")
     }
 
     @MainActor static func checkMenuBar() {
