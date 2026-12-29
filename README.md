@@ -1,22 +1,29 @@
 # Now Playing
 
-<img src="assets/Sorbet.png" width="104" alt="Five colorful Sorbet audio bars">
+<img align="right" src="assets/Sorbet.png" width="96" alt="Five colorful audio bars">
 
-A macOS menu bar app that shares what’s playing in Apple Music on your Slack profile. Choose the song title as your status, the album cover as your photo, or both.
+Share what’s playing in Apple Music on your Slack profile, right from the Mac menu bar. Set the song title as your status, use the album cover as your profile photo, or do both.
 
-## Upgrading from the Python version
+[![Sponsor Now Playing on GitHub](assets/sponsor.svg)](https://github.com/sponsors/dp3000)
 
-Version 2 replaces the Python scripts and background jobs with a standalone Mac app. It supports Apple Music and Slack. Spotify, GitHub, X profile sync and lyrics remain available in the [previous version](https://github.com/dp3000/now-playing/tree/b91fedb).
+## Download and install
 
-Before upgrading, check that any profile photos and banners have been restored. Run `./install.sh uninstall` from your previous checkout to remove both launch agents, disable the old sync targets and sign out of the old Slack integration. Then connect in the new app. It keeps separate settings.
+**[Download Now Playing for Mac (.zip)](https://github.com/dp3000/now-playing/releases/latest/download/Now-Playing.zip)** · [Release notes](https://github.com/dp3000/now-playing/releases/latest)
+
+Requires macOS 13 or later. The same signed and notarized app runs on Apple silicon and Intel Macs.
+
+Upgrading from the Python version? [Remove the old background jobs](#upgrading-from-the-python-version) first.
+
+1. Open **Now-Playing.zip** in Downloads. If your browser already unpacked it, look for **Now Playing.app**.
+2. Drag **Now Playing.app** to **Applications** and open it.
+3. Look for the five colorful bars in the menu bar at the top of your screen.
 
 ## Connect to Slack
 
-1. Move **Now Playing.app** to Applications and open it. The app runs in the menu bar on macOS 13 or later.
-2. Click **Connect to Slack**, select your workspace in the browser, and review the two profile permissions. If Slack requires an admin to approve the app, request approval and connect again after approval.
-3. Click **Allow** and let the browser reopen Now Playing. Check the workspace name. You can disconnect here without sharing a song.
-4. Choose **Song title**, **Album artwork**, or both. Click **Start Syncing**. When macOS asks for access to Music, allow it so Now Playing can read the current track. If needed, review **System Settings → Privacy & Security → Automation**.
-5. Play a song in the Music app on this Mac. Click the five colorful bars in the menu bar to see the current state and change your choices. Closing the window keeps sync running.
+1. Click **Connect to Slack**, select your workspace in the browser, and review the two profile permissions. If Slack requires an admin to approve the app, request approval and connect again after approval.
+2. Click **Allow** and let the browser reopen Now Playing. Check the workspace name. You can disconnect here without sharing a song.
+3. Choose **Song title**, **Album artwork**, or both. Click **Start Syncing**. When macOS asks for access to Music, allow it so Now Playing can read the current track. If needed, review **System Settings → Privacy & Security → Automation**.
+4. Play a song in the Music app on this Mac. Click the five colorful bars in the menu bar to see the current state and change your choices. Closing the window keeps sync running.
 
 On macOS 14.2 or later, **Follow the Beat** makes the bars respond to five frequency bands in Music, with an extra pulse on bass hits. Allow system audio recording when macOS asks. The panel says **Following the beat** when the app detects sound. Right-click the menu bar icon to turn **Follow the Beat** off or on without changing Slack sync.
 
@@ -32,6 +39,12 @@ The app connects to one Slack account at a time. Each person signs in on their o
 - A short pause gives you time to skip tracks. Normal restoration takes about 12–35 seconds after playback stops. **Photos have no automatic expiry.** Sleep, network errors or a forced quit can leave a cover visible until the app can restore it. Leave Now Playing open and connected until restoration finishes. The saved image is a square JPEG, so restoration may change its resolution or compression.
 - Turn both switches off to stay connected without syncing. Right-click the menu bar icon and choose **Quit Now Playing** to restore the profile and stop the app. Reopening it resumes your saved choices.
 - **Disconnect** attempts restoration, revokes the current access token and clears the local connection and sync state. Resolve any pending photo recovery before disconnecting. Disconnect and quit before moving the app to the Trash. Removing the installation for a whole workspace is a separate Slack admin action.
+
+## Upgrading from the Python version
+
+Version 2 replaces the Python scripts and background jobs with a standalone Mac app. It supports Apple Music and Slack. Spotify, GitHub, X profile sync and lyrics remain available in the [previous version](https://github.com/dp3000/now-playing/tree/b91fedb).
+
+Before upgrading, check that any profile photos and banners have been restored. Run `./install.sh uninstall` from your previous checkout to remove both launch agents, disable the old sync targets and sign out of the old Slack integration. Then connect in the new app. It keeps separate settings.
 
 ## Privacy
 
@@ -66,12 +79,20 @@ NOTARY_PROFILE="your-notary-profile" ./build.sh
 
 The release build signs with the hardened runtime, submits for notarization and staples the ticket before packaging. Check the downloaded ZIP on a clean Mac before distributing it.
 
-## Slack distribution
+## Slack configuration for maintainers
+
+The Mac app starts sign-in when someone clicks **Connect to Slack**. No developer account or manual token setup is needed. [Now Playing in the Slack developer dashboard](https://api.slack.com/apps/A0D0T7M057T) uses [unlisted distribution](https://docs.slack.dev/app-management/distribution/). Some workspaces require admin approval or a Marketplace listing.
+
+Slack’s [desktop OAuth flow with PKCE](https://docs.slack.dev/authentication/using-pkce/) uses a public client ID. The app generates a fresh verifier and state for each sign-in and expires the attempt after five minutes. A generic Slack install link skips that step. Never embed a client secret or workspace token in the app.
+
+The [Slack manifest](slack-app-manifest.json) and [OAuth code](menubar/Slack.swift) use the exact callback `io.github.dp3000.nowplaying://slack/callback`. [Info.plist](build-tools/Info.plist) registers the `io.github.dp3000.nowplaying` scheme with macOS. Slack issues rotating user tokens for this custom scheme even when the general token rotation setting is off. The app stores them in Keychain and refreshes them as needed.
 
 The [Sorbet app icon](assets/slack-icons/glass-wave-sorbet.png) and [transparent workspace emoji](assets/slack-emoji/now-playing.png) can be uploaded separately. The song status uses Slack’s built-in music notes emoji.
 
-[Now Playing in the Slack developer dashboard](https://api.slack.com/apps/A0D0T7M057T) is enabled for [unlisted distribution](https://docs.slack.dev/app-management/distribution/). Share the Mac app with pilot users and have them start from **Connect to Slack**. The generic Slack install link cannot initiate the desktop app’s [PKCE exchange](https://docs.slack.dev/authentication/using-pkce/).
+## Support the project
 
-The production client ID is public. The [manifest](slack-app-manifest.json), app URL scheme in [Info.plist](build-tools/Info.plist), and [OAuth implementation](menubar/Slack.swift) must agree on `io.github.dp3000.nowplaying://slack/callback`. Each attempt generates a one-time verifier and state, expires in five minutes, and uses rotating user tokens. Never include a client secret or workspace token in the app.
+If Now Playing has helped you share a favorite song with a teammate, consider [sponsoring me on GitHub](https://github.com/sponsors/dp3000). One-time and monthly contributions help me test new macOS releases and keep Slack sync working smoothly.
+
+---
 
 [MIT license](LICENSE)
