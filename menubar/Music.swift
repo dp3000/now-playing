@@ -100,6 +100,37 @@ enum Music {
         return url
     }
 
+    // Both images have already been normalized by jpeg(). Slack may resize and
+    // recompress the upload, so compare pixels at a common scale, not JPEG bytes.
+    static func matchesArtwork(_ submitted: Data, _ downloaded: Data) -> Bool {
+        let side = 64
+        func pixels(_ data: Data) -> [UInt8]? {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+                  let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+            var bytes = [UInt8](repeating: 0, count: side * side * 4)
+            let rendered = bytes.withUnsafeMutableBytes { buffer -> Bool in
+                guard let context = CGContext(data: buffer.baseAddress, width: side, height: side,
+                                              bitsPerComponent: 8, bytesPerRow: side * 4, space: space,
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue |
+                                                  CGBitmapInfo.byteOrder32Big.rawValue) else { return false }
+                context.interpolationQuality = .high
+                context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+                return true
+            }
+            return rendered ? bytes : nil
+        }
+        guard let first = pixels(submitted), let second = pixels(downloaded) else { return false }
+        // Allow small compression differences but reject large local changes.
+        var total = 0
+        for index in first.indices where index % 4 != 3 {
+            let delta = abs(Int(first[index]) - Int(second[index]))
+            if delta > 32 { return false }
+            total += delta
+        }
+        return total <= side * side * 3 * 4
+    }
+
     // Bound decode size and strip metadata. Slack expects a square image of at least 512px.
     static func jpeg(_ data: Data) -> Data? {
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,

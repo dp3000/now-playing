@@ -23,6 +23,10 @@ final class FakeSlack: ProfileClient {
     var rejectBackup = false
     var timeout = false
     var onUpload: (() -> Void)?
+    var onStatus: (() -> Void)?
+    var photoError: SlackError?
+    var omitPhotoHash = false
+    var currentImage = Data([1])
 
     func profile() async throws -> Profile {
         Profile(["status_text": statusValue.title, "status_emoji": statusValue.emoji,
@@ -31,20 +35,23 @@ final class FakeSlack: ProfileClient {
     }
 
     func status(_ value: Status) async throws {
+        onStatus?()
         statusValue = value
         statuses.append(value)
     }
     func original(_ url: URL) async throws -> Data {
         originals += 1
         if rejectBackup { throw Problem("backup failed") }
-        return Data([1])
+        return currentImage
     }
     func photo(_ jpeg: Data?) async throws -> String? {
         onUpload?()
+        if let photoError, photoError.rulesOutPhotoChange { throw photoError }
         photos.append(jpeg)
         avatar = "avatar-\(photos.count)"
         if timeout { throw URLError(.timedOut) }
-        return avatar
+        if let photoError { throw photoError }
+        return omitPhotoHash ? nil : avatar
     }
 }
 
@@ -115,6 +122,7 @@ struct Checks {
         await mustFail({ _ = try await api.profile() }, "Observe Slack rate limits")
         await mustFail({ _ = try await api.profile() }, "No premature retry")
         check(saved?.refresh == "rotated" && saved?.user == "U1" && writes == 1, "Refresh saved and rate-limit cooldown honored")
+        try await checkRenewal(try Session(response: initial), config)
         let track = Song(title: "Northern Lights", artist: "Someone", album: "Dawn", stream: false)
         let artwork = Data([2])
         let client = FakeSlack()
@@ -169,6 +177,86 @@ struct Checks {
         let source = CGImageSourceCreateWithData(jpeg as CFData, nil)!
         let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
         check(image.width == 640 && image.height == 640, "Slack photo encoding")
+        try await checkPhotoOwnership(track, jpeg)
+    }
+
+    @MainActor static func checkRenewal(_ expired: Session, _ config: URLSessionConfiguration) async throws {
+        var locked = true
+        var saved: Session?
+        var exchanges = 0
+        let api = Slack(session: expired, config: config) { credentials in
+            if locked { throw Problem("Keychain locked") }
+            saved = credentials
+        }
+        Stub.handler = { request in
+            if request.url!.lastPathComponent == "oauth.v2.access" {
+                exchanges += 1
+                return (200, ["ok": true, "access_token": "renewed", "refresh_token": "next", "expires_in": 43200])
+            }
+            precondition(request.url!.lastPathComponent == "users.profile.get")
+            precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer renewed")
+            return (200, ["ok": true, "profile": JSON()])
+        }
+        await mustFail({ _ = try await api.profile() }, "Keychain lock interrupts renewal")
+        await mustFail({ _ = try await api.profile() }, "A locked Keychain blocks profile requests")
+        check(exchanges == 1 && saved == nil, "Do not exchange a spent refresh token during retries")
+        locked = false
+        _ = try await api.profile()
+        check(exchanges == 1 && saved?.refresh == "next" && api.session?.access == "renewed",
+              "Save and use the pending rotation as soon as Keychain unlocks")
+    }
+
+    @MainActor static func checkPhotoOwnership(_ song: Song, _ cover: Data) async throws {
+        let original = Data([1])
+        let client = FakeSlack()
+        var disk = SyncState(account: "T1/U1", choices: Preferences(title: true, art: true), started: true)
+        let sync = Sync(client: client, state: disk) { disk = $0 }
+        _ = try await sync.update(song: song, cover: cover) { true }
+        client.onStatus = { client.avatar = "manual" }
+        _ = try await sync.update(song: nil, cover: nil) { true }
+        client.onStatus = nil
+        check(client.avatar == "manual" && client.photos == [cover] && !disk.choices.art && disk.backup == nil,
+              "A photo edited during the status request survives restoration")
+
+        let artOnly = Preferences(title: false, art: true)
+        for code in ["fatal_error", "internal_error", "unknown_error"] {
+            let partial = FakeSlack()
+            partial.photoError = .rejected(code)
+            let retry = Sync(client: partial, state: SyncState(account: "T1/U1", choices: artOnly, started: true)) { disk = $0 }
+            await mustFail({ _ = try await retry.update(song: song, cover: cover) { true } }, "Surface \(code) after upload")
+            check(disk.backup?.pending == true && disk.backup?.original == original, "Preserve original after \(code)")
+            partial.photoError = nil
+            let restart = Sync(client: partial, state: disk) { disk = $0 }
+            await mustFail({ _ = try await restart.update(song: nil, cover: nil) { true } }, "No automatic overwrite after \(code)")
+            try await restart.resolvePhoto(restore: true)
+            check(partial.photos == [cover, original] && !disk.needsRestore, "Manual restore after \(code)")
+        }
+
+        let retry = FakeSlack()
+        retry.photoError = .rateLimited
+        let artworkSync = Sync(client: retry, state: SyncState(account: "T1/U1", choices: artOnly, started: true)) { disk = $0 }
+        await mustFail({ _ = try await artworkSync.update(song: song, cover: cover) { true } }, "Surface photo rate limit")
+        check(disk.backup?.pending == false && retry.photos.isEmpty, "Known rejection can safely retry")
+        retry.photoError = nil
+        retry.omitPhotoHash = true
+        retry.currentImage = Music.jpeg(cover)!
+        _ = try await artworkSync.update(song: song, cover: cover) { true }
+        check(disk.backup?.uploaded == retry.avatar && disk.backup?.pending == false,
+              "Verify recompressed artwork when Slack omits the hash")
+        _ = try await artworkSync.update(song: nil, cover: nil) { true }
+        check(retry.photos == [cover, original], "Verified artwork restores the original")
+
+        let manual = FakeSlack()
+        manual.omitPhotoHash = true
+        let changed = Sync(client: manual, state: SyncState(account: "T1/U1", choices: artOnly, started: true)) { disk = $0 }
+        let different = Music.jpeg(try Data(contentsOf: URL(fileURLWithPath: "assets/Sorbet.png")))!
+        manual.onUpload = { manual.currentImage = different }
+        await mustFail({ _ = try await changed.update(song: song, cover: cover) { true } }, "Reject unrelated photo readback")
+        manual.onUpload = nil
+        check(disk.backup?.pending == true && disk.backup?.uploaded == nil && disk.backup?.original == original,
+              "Do not claim a manual avatar as uploaded artwork")
+        try await changed.resolvePhoto(restore: false)
+        check(manual.photos == [cover] && !disk.needsRestore && !disk.choices.art, "Keep the unverified photo on request")
     }
 
     @MainActor static func checkBackupPersistence(_ track: Song, _ artwork: Data) async throws {

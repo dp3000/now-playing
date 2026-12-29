@@ -132,6 +132,17 @@ enum Keychain {
 
 enum SlackError: LocalizedError {
     case reconnect, rateLimited, rejected(String)
+
+    // Only known preflight rejections are safe to retry without recovery.
+    var rulesOutPhotoChange: Bool {
+        switch self {
+        case .reconnect, .rateLimited: return true
+        case .rejected(let code):
+            return ["bad_image", "access_denied", "missing_scope", "no_permission",
+                    "invalid_arguments", "ratelimited", "not_allowed_token_type"].contains(code)
+        }
+    }
+
     var errorDescription: String? {
         switch self {
         case .reconnect: return "Slack access expired. Reconnect to the same account."
@@ -151,6 +162,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
 @MainActor
 final class Slack: ProfileClient {
     private(set) var session: Session?
+    private var pendingRenewal: Session?
     private var retryAt = Date.distantPast
     private let network: URLSession
     private let save: (Session) throws -> Void
@@ -205,16 +217,23 @@ final class Slack: ProfileClient {
             _ = try? await send("auth.revoke", Data(), type: "application/x-www-form-urlencoded", token: credentials.access)
             throw Problem("Select the previous Slack account to restore its profile before switching.")
         }
+        try persist(credentials)
+    }
+
+    private func persist(_ credentials: Session) throws {
         try save(credentials)
         session = credentials
+        pendingRenewal = nil
     }
 
     private func token() async throws -> String {
+        // A successful rotation consumes the old refresh token even if Keychain is locked.
+        if let pendingRenewal { try persist(pendingRenewal) }
         guard let old = session else { throw SlackError.reconnect }
         if old.expires.timeIntervalSinceNow > 300 { return old.access }
         let renewed = try await exchange(["grant_type": "refresh_token", "refresh_token": old.refresh], replacing: old)
-        try save(renewed)
-        session = renewed
+        pendingRenewal = renewed
+        try persist(renewed)
         return renewed.access
     }
 
@@ -229,6 +248,7 @@ final class Slack: ProfileClient {
         } catch SlackError.reconnect { /* already invalid */ }
         try Keychain.delete()
         session = nil
+        pendingRenewal = nil
     }
 
     func profile() async throws -> Profile {

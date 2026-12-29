@@ -124,11 +124,17 @@ final class Sync {
         guard current() else { return "Updating…" }
         var notes: [String] = []
         var statusError: Error?
+        let previousStatus = state.status
         do {
             if let note = try await updateTitle(title, profile: profile, now: now) { notes.append(note) }
         } catch { statusError = error }
-        if current(), let note = try await updatePhoto(image, profile: profile, now: now, current: current) {
-            notes.append(note)
+        if current(), image != nil || state.backup != nil {
+            // A manual photo edit can race a status write, including one that failed.
+            let refresh = state.status != previousStatus || statusError != nil
+            let latest = refresh ? try await client.profile() : profile
+            if current(), let note = try await updatePhoto(image, profile: latest, now: now, current: current) {
+                notes.append(note)
+            }
         }
         if let statusError { throw statusError }
         if song != nil && state.choices.art && image == nil { notes.append("No matching album artwork") }
@@ -220,13 +226,21 @@ final class Sync {
         var uploaded: String?
         do {
             uploaded = try await client.photo(cover)
-        } catch let error as SlackError {
-            // An explicit rejection is safe to retry. A network timeout is ambiguous.
+        } catch let error as SlackError where error.rulesOutPhotoChange {
+            // Slack can report an error even after applying a change.
             state.backup?.pending = false
             try save(state)
             throw error
         }
-        if uploaded?.isEmpty != false { uploaded = try await client.profile().avatar }
+        if uploaded?.isEmpty != false {
+            // A successful upload can omit the hash. A new hash alone could be a manual edit.
+            let fresh = try await client.profile()
+            guard !fresh.avatar.isEmpty, fresh.avatar != profile.avatar, !fresh.isDefault,
+                  let url = fresh.image, Music.matchesArtwork(cover, try await client.original(url)) else {
+                throw Problem("Couldn’t confirm the uploaded artwork. Choose whether to restore your saved photo.")
+            }
+            uploaded = fresh.avatar
+        }
         guard let uploaded, !uploaded.isEmpty, uploaded != profile.avatar else {
             throw Problem("Waiting for Slack to confirm the photo change.")
         }
