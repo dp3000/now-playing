@@ -3,5 +3,7 @@ __pycache__/
 *.pyc
 *.log
 .env
-menubar/NowPlayingBar
-xprofile/XArtwork
+
+.local-backup/
+.build/
+dist/

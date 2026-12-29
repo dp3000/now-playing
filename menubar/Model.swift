@@ -1,315 +1,292 @@
-// Shared state for the menu bar title, the popover, and the right-click menu.
+import AppKit
 
-import Cocoa
-
-let supportDir = FileManager.default.homeDirectoryForCurrentUser
-    .appendingPathComponent("Library/Application Support/now-playing")
-let stateURL = supportDir.appendingPathComponent("state.json")
-let configURL = supportDir.appendingPathComponent("config.json")
-let logPath = NSString(string: "~/Library/Logs/now-playing.log").expandingTildeInPath
-let syncAgent = "gui/\(getuid())/com.\(NSUserName()).now-playing"
-
-struct SyncTarget: Identifiable {
-    static let names = ["slack", "slack-tab", "slack-photo", "github", "x-tab"]
-    let name: String
-    let enabled: Bool
-    let note: String
-    var id: String { name }
-    var menuTitle: String {
-        switch name {
-        case "slack": return "Slack Status (App)"
-        case "slack-tab": return "Slack Status (Chrome)"
-        case "slack-photo": return "Album Art as Slack Photo"
-        case "github": return "GitHub Status"
-        case "x-tab": return "X Profile"
-        default: return label
-        }
-    }
-    var label: String {
-        switch name {
-        case "x-tab": return "X profile"
-        case "github": return "GitHub"
-        case "slack-tab": return "Slack (tab)"
-        case "slack-photo": return "Slack photo"
-        default: return name.capitalized
-        }
-    }
-}
-
-func readJSON(_ url: URL) -> [String: Any] {
-    guard let data = try? Data(contentsOf: url),
-          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
-    return obj
-}
-
-final class NowPlayingModel: ObservableObject {
-    @Published var snapshot: PlayerSnapshot?
-    @Published var artwork: NSImage?
-    @Published var lyrics: Lyrics = .off
-    @Published private(set) var targets: [SyncTarget] = []
-    @Published private(set) var pendingTarget: SyncTarget?
-    var outputs: [SyncTarget] { targets.filter(\.enabled) }
-    @Published var now = Date()  // ticks while the popover or lyrics window is open; drives position + highlight
-    @Published var lyricsOnTop: Bool = UserDefaults.standard.bool(forKey: "lyricsOnTop") {
-        didSet { UserDefaults.standard.set(lyricsOnTop, forKey: "lyricsOnTop") }
-    }
-    var popOut: (() -> Void)?  // opens the lyrics window (set by the app delegate)
-    @Published var lyricsEnabled: Bool {
-        didSet {
-            guard lyricsEnabled != oldValue else { return }
-            var config = readJSON(configURL)
-            config["lyrics"] = lyricsEnabled
-            if let data = try? JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys]) {
-                try? data.write(to: configURL, options: .atomic)
-            }
-            lyricsKey = nil
-            loadLyrics()
-        }
-    }
-
-    private var anchor = Date()  // when `snapshot.position` was read
-    private var lastPlayer: String?
-    private var lyricsKey: String?
-    private var artworkKey: String?
-    private var timer: Timer?
-    private var ticks = 0
-    private var viewers = 0  // open popover + lyrics window
-    var isOpen: Bool { viewers > 0 }
+@MainActor
+final class Model: ObservableObject {
+    @Published private(set) var workspace: String?
+    @Published private(set) var started = false
+    @Published var confirmDisconnect = false
+    @Published var confirmRestore = false
+    @Published var confirmArt = false
+    @Published var choices = Preferences()
+    @Published private(set) var waiting = false
+    @Published private(set) var connecting = false
+    @Published private(set) var reconnect = false
+    @Published private(set) var busy = false
+    @Published private(set) var error: String?
+    @Published private(set) var note = "Waiting for Apple Music"
+    @Published private(set) var song: Song?
+    @Published var beatStatus: String?
+    @Published private(set) var uncertain = false
+    @Published private(set) var blocked = false
+    var present: (() -> Void)?
+    var onQuit: ((Bool) -> Void)?
+    private var auth: Authorization?
+    private var timeout: Task<Void, Never>?
+    private var sync: Sync?
+    private let client: Slack
+    private var persisted: SyncState?
+    private var cachedSong: Song?
+    private var cachedCover: Data?
+    private var cacheTime = Date.distantPast
+    private var pausedAt: Date?
+    private var revision = 0
+    private var scheduled: Task<Void, Never>?
+    private var running = false
+    private var queued = false
+    private var disconnecting = false
+    private var quitting = false
 
     init() {
-        let cfg = readJSON(configURL)
-        lyricsEnabled = cfg["lyrics"] as? Bool ?? false
-        reloadTargets()
-    }
-
-    var position: Double {
-        guard let s = snapshot else { return 0 }
-        let elapsed = s.isPlaying ? now.timeIntervalSince(anchor) : 0
-        return min(max(s.position + elapsed, 0), s.duration > 0 ? s.duration : .infinity)
-    }
-
-    /// Current synced line (shown 0.3s early, so it's up as it's sung) and how much of it has been sung.
-    func syncedProgress(_ lines: [LyricLine]) -> (current: Int, fraction: Double) {
-        let t = position + 0.3
-        guard let cur = lines.lastIndex(where: { $0.time <= t }) else { return (-1, 0) }
-        let start = lines[cur].time
-        let end = cur + 1 < lines.count ? lines[cur + 1].time : start + 5
-        return (cur, min(max((t - start) / max(end - start, 0.5), 0), 1))
-    }
-
-    // MARK: viewer lifecycle (popover and lyrics window)
-
-    func opened() {
-        viewers += 1
-        refresh()
-        if timer == nil {
-            timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick() }
-        }
-    }
-
-    func closed() {
-        viewers = max(viewers - 1, 0)
-        if viewers == 0 {
-            timer?.invalidate()
-            timer = nil
-        }
-    }
-
-    private func tick() {
-        now = Date()
-        ticks += 1
-        // Re-read the real position every 5s (drift, seeks from the player), or when the track should have ended.
-        if ticks % 50 == 0 || (snapshot.map { $0.duration > 0 && position >= $0.duration - 0.3 } ?? false) {
-            refresh()
-        }
-    }
-
-    // MARK: updates
-
-    /// Warm the lyrics cache without using AppleScript.
-    func warmLyrics(for s: PlayerSnapshot) {
-        guard lyricsEnabled, !s.title.isEmpty else { return }
-        Task { _ = await LyricsFetcher.fetch(title: s.title, artist: s.artist, album: s.album, duration: s.duration) }
-    }
-
-    /// A player posted a play/pause/track-change notification.
-    func playerNotification(_ player: String, _ info: [AnyHashable: Any]?, snapshot resolved: PlayerSnapshot? = nil) {
-        if resolved?.isPlaying == true || info?["Player State"] as? String == "Playing" { lastPlayer = player }
-        if isOpen {
-            refresh()
-        } else if let s = resolved, s.isPlaying {
-            warmLyrics(for: s)
-        } else if lyricsEnabled, info?["Player State"] as? String == "Playing",
-                  let title = info?["Name"] as? String {
-            // Warm the lyrics cache (network only — no AppleScript while the popover is closed).
-            let artist = info?["Artist"] as? String ?? ""
-            let album = info?["Album"] as? String ?? ""
-            let ms = (info?["Total Time"] ?? info?["Duration"]) as? Double ?? 0
-            Task { _ = await LyricsFetcher.fetch(title: title, artist: artist, album: album, duration: ms / 1000) }
-        }
-    }
-
-    func refresh() {
-        let prev = snapshot
-        let prevPos = position
-        let nowDate = Date()
-        let snaps = Players.all.compactMap(Players.snapshot)
-        let s = snaps.first(where: { $0.isPlaying }) ?? snaps.first(where: { $0.player == lastPlayer }) ?? snaps.first
-        snapshot = s
-        if let s = s, let p = prev, p.trackKey == s.trackKey, s.isStream, s.position == 0 {
-            if p.isPlaying && s.isPlaying {
-                snapshot?.position = p.position
-                now = nowDate
-            } else if p.isPlaying && !s.isPlaying {
-                snapshot?.position = prevPos
-                anchor = nowDate
-                now = nowDate
-            } else {
-                snapshot?.position = p.position
-                anchor = nowDate
-                now = nowDate
-            }
-        } else {
-            anchor = nowDate
-            now = nowDate
-        }
-        reloadTargets()
-        if let s = s {
-            lastPlayer = s.player
-            if artworkKey != s.trackKey {
-                artworkKey = s.trackKey
-                artwork = nil
-                Players.artwork(s) { [weak self] image in
-                    if self?.artworkKey == s.trackKey { self?.artwork = image }
-                }
-            }
-        } else {
-            artworkKey = nil
-            artwork = nil
-        }
-        loadLyrics()
-    }
-
-    private func loadLyrics() {
-        guard lyricsEnabled else { lyrics = .off; lyricsKey = nil; return }
-        guard let s = snapshot else { lyrics = .notFound; lyricsKey = nil; return }
-        guard lyricsKey != s.trackKey else { return }
-        lyricsKey = s.trackKey
-        lyrics = .loading
-        Task {
-            let record = await LyricsFetcher.fetch(title: s.title, artist: s.artist, album: s.album, duration: s.duration)
-            await MainActor.run {
-                guard self.lyricsKey == s.trackKey else { return }  // track changed meanwhile
-                if let synced = record.synced, case let lines = LyricsFetcher.parse(synced), !lines.isEmpty {
-                    self.lyrics = .synced(lines, source: "LRCLIB")
-                } else if let plain = record.plain, !plain.isEmpty {
-                    self.lyrics = .plain(plain, source: "LRCLIB")
-                } else if record.instrumental {
-                    self.lyrics = .instrumental
-                } else if let library = Players.libraryLyrics(s.player) {
-                    self.lyrics = .plain(library, source: "Music library")
-                } else {
-                    self.lyrics = .notFound
-                }
-            }
-        }
-    }
-
-    func reloadTargets() {
-        // The config is authoritative even before the agent's first tick after a change.
-        let enabled = readJSON(configURL)["outputs"] as? [String] ?? []
-        let outs = readJSON(stateURL)["outputs"] as? [String: [String: Any]] ?? [:]
-        let names = SyncTarget.names + enabled.filter { !SyncTarget.names.contains($0) }
-        targets = names.map { name in
-            SyncTarget(name: name, enabled: enabled.contains(name),
-                       note: outs[name]?["note"] as? String ?? "idle")
-        }
-    }
-
-    // MARK: controls
-
-    func playPause() {
-        guard let s = snapshot else { return }
-        Players.playPause(s.player)
-        refresh()
-    }
-
-    func next() { snapshot.map { Players.next($0.player) } }
-    func previous() { snapshot.map { Players.previous($0.player) } }
-
-    func seek(to seconds: Double) {
-        guard let s = snapshot else { return }
-        Players.seek(s.player, to: seconds)
-        snapshot?.position = seconds
-        anchor = Date()
-        now = anchor
-    }
-
-    func setEnabled(_ enabled: Bool, for target: SyncTarget) {
-        guard enabled != target.enabled else { return }
-        if enabled && target.name == "x-tab" {
-            let alert = NSAlert()
-            alert.messageText = "Sync your X profile automatically?"
-            alert.informativeText = "This publicly changes your photo and header through Chrome. X prohibits website automation and may suspend your account. Changing your photo may also affect verification."
-            alert.addButton(withTitle: "Cancel")
-            alert.addButton(withTitle: "Enable X Profile")
-            guard alert.runModal() == .alertSecondButtonReturn else { return }
-        }
-        runTargetCommand(enabled ? "enable" : "disable", for: target)
-    }
-
-    func syncNow(_ target: SyncTarget) {
-        runTargetCommand("sync", for: target)
-    }
-
-    private func runTargetCommand(_ command: String, for target: SyncTarget) {
-        guard pendingTarget == nil else { return }
-        pendingTarget = target
-        let script = supportDir.appendingPathComponent("now_playing.py").path
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let failure = Self.runScript(script, command: command, target: target.name)
-            DispatchQueue.main.async { [weak self] in
-                self?.pendingTarget = nil
-                self?.reloadTargets()
-                if let failure {
-                    let alert = NSAlert()
-                    if command == "enable", self?.outputs.contains(where: { $0.name == target.name }) == true {
-                        alert.messageText = "\(target.label) is enabled, but the first sync failed"
-                    } else {
-                        alert.messageText = "Couldn’t update \(target.label)"
-                    }
-                    alert.informativeText = failure
-                    alert.runModal()
-                }
-            }
-        }
-    }
-
-    private static func runScript(_ script: String, command: String, target: String) -> String? {
-        let process = Process()
-        let errors = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = [script, command, target] + (command == "enable" ? ["--sync"] : [])
-        process.standardError = errors
         do {
-            try process.run()
+            persisted = try StateFile.load()
+            let credentials = try Keychain.load()
+            client = Slack(session: credentials)
         } catch {
-            return error.localizedDescription
+            client = Slack()
+            blocked = true
+            self.error = "Couldn’t read your saved connection. Unlock Keychain and reopen the app. Your local backup is untouched."
+            return
         }
-        let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
-        guard process.terminationStatus != 0 else { return nil }
-        return message.split(separator: "\n").last.map(String.init) ?? "Check the Now Playing log."
+        if let credentials = client.session {
+            if let persisted, persisted.account != credentials.account {
+                blocked = true
+                error = "The photo backup belongs to a different Slack account. No changes were made."
+                return
+            }
+            attach(credentials)
+        } else if persisted?.needsRestore == true {
+            reconnect = true
+            error = "Reconnect to your previous Slack account to restore your profile."
+        }
     }
 
-    func syncNow() {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        p.arguments = ["kickstart", syncAgent]
-        try? p.run()
+    private func attach(_ session: Session) {
+        let state = sync?.state ?? persisted ?? SyncState(account: session.account)
+        sync = Sync(client: client, state: state)
+        workspace = session.workspace
+        started = state.started
+        choices = state.choices
+        reconnect = false
+        refresh()
     }
 
-    func openLog() {
-        NSWorkspace.shared.open(URL(fileURLWithPath: logPath))
+    func connect() {
+        guard !blocked, !waiting, !running, !connecting else { return }
+        error = nil
+        let request = Authorization()
+        auth = request
+        waiting = true
+        guard NSWorkspace.shared.open(request.url) else {
+            cancel()
+            error = "Couldn’t open your browser. Check your default browser and try again."
+            return
+        }
+        timeout = Task {
+            try? await Task.sleep(nanoseconds: 300_000_000_000)
+            guard !Task.isCancelled else { return }
+            cancel()
+            error = "Sign-in timed out. Connect again when you’re ready."
+        }
     }
+
+    func cancel() {
+        timeout?.cancel()
+        timeout = nil
+        auth = nil
+        waiting = false
+    }
+
+    func callback(_ url: URL) {
+        guard let auth else { return }
+        do {
+            guard let params = try auth.exchange(for: url) else { return }
+            cancel()
+            connecting = true
+            present?()
+            Task {
+                defer {
+                    connecting = false
+                    present?()
+                    if quitting { enqueue() }
+                }
+                do {
+                    try await client.connect(params, expected: sync?.state.account ?? persisted?.account)
+                    if let session = client.session { attach(session) }
+                } catch { report(error) }
+            }
+        } catch {
+            cancel()
+            report(error)
+            present?()
+        }
+    }
+
+    func apply(_ preferences: Preferences) {
+        guard let sync, !busy, !uncertain else { return }
+        do {
+            try sync.choose(preferences)
+            choices = preferences
+            started = true
+            busy = true
+            refresh()
+        } catch { report(error) }
+    }
+
+    func disconnect() {
+        guard !busy, !uncertain else { return }
+        cancel()
+        disconnecting = true
+        busy = true
+        refresh()
+    }
+
+    func quit() {
+        cancel()
+        quitting = true
+        busy = true
+        if !connecting { refresh() }
+    }
+
+    func resolve(restore: Bool) {
+        guard let sync, !running, !busy else { return }
+        running = true
+        busy = true
+        Task {
+            do {
+                try await sync.resolvePhoto(restore: restore)
+                choices = sync.state.choices
+                uncertain = false
+                error = nil
+            } catch { report(error) }
+            running = false
+            busy = quitting
+            refresh()
+        }
+    }
+
+    func refresh(afterChange: Bool = false) {
+        revision += 1
+        scheduled?.cancel()
+        if afterChange && !busy {
+            scheduled = Task {
+                try? await Task.sleep(nanoseconds: 1_350_000_000)
+                if !Task.isCancelled { enqueue() }
+            }
+        } else { enqueue() }
+    }
+
+    func tick() {
+        if started && !running && !reconnect && !uncertain && (choices.active || sync?.state.needsRestore == true) {
+            enqueue()
+        }
+    }
+
+    private func enqueue() {
+        queued = true
+        guard !running else { return }
+        running = true
+        Task {
+            while queued {
+                queued = false
+                if disconnecting || quitting {
+                    await stop()
+                    break
+                }
+                guard started, let sync, !reconnect, !uncertain else { break }
+                let version = revision
+                do {
+                    try await synchronize(sync, version: version)
+                    if version == revision { error = nil }
+                } catch { report(error) }
+                choices = sync.state.choices
+                uncertain = sync.state.backup?.pending == true && error != nil
+                if uncertain { present?() }
+            }
+            running = false
+            busy = false
+        }
+    }
+
+    private func report(_ issue: Error) {
+        if case SlackError.reconnect = issue { reconnect = true }
+        error = issue is URLError ? "Can’t reach Slack or Apple Music. Check your internet connection." : issue.localizedDescription
+    }
+
+    private func synchronize(_ sync: Sync, version: Int) async throws {
+        let enabled = sync.state.choices
+        let track: Song?
+        var issue: Error?
+        do { track = enabled.active ? try Music.playing() : nil }
+        catch { track = nil; issue = error }
+        song = track
+        var artwork: Data?
+        if enabled.art, let track {
+            if cachedSong != track || (cachedCover == nil && Date().timeIntervalSince(cacheTime) > 180) {
+                do {
+                    let image = try await Music.cover(track)
+                    guard revision == version, try Music.playing() == track else {
+                        if version == revision { refresh(afterChange: true) }
+                        return
+                    }
+                    cachedSong = track
+                    cachedCover = image
+                    cacheTime = Date()
+                } catch { issue = error }
+            }
+            if cachedSong == track { artwork = cachedCover }
+        } else {
+            cachedSong = nil
+            cachedCover = nil
+        }
+        guard version == revision else { return }
+        if track == nil && enabled.active && sync.state.needsRestore && issue == nil && !busy {
+            if pausedAt == nil { pausedAt = Date() }
+            if Date().timeIntervalSince(pausedAt!) < 12 { note = "Paused. Restoring your profile shortly."; return }
+        }
+        pausedAt = nil
+        note = try await sync.update(song: track, cover: artwork) { self.revision == version }
+        if !enabled.active { note = "Sync is off" }
+        if let issue { throw issue }
+    }
+
+    private func stop() async {
+        var success = true
+        do {
+            if let sync {
+                if disconnecting { try sync.choose(Preferences(title: false, art: false)) }
+                if sync.state.needsRestore {
+                    _ = try await sync.update(song: nil, cover: nil) { true }
+                }
+                if disconnecting {
+                    try await client.disconnect()
+                    try StateFile.remove()
+                    self.sync = nil
+                    persisted = nil
+                    started = false
+                    workspace = nil
+                    reconnect = false
+                    song = nil
+                    choices = Preferences()
+                    error = nil
+                    cachedCover = nil
+                    cachedSong = nil
+                }
+            }
+        } catch {
+            report(error)
+            success = false
+            if let sync {
+                choices = sync.state.choices
+                uncertain = sync.state.backup?.pending == true
+            }
+            note = "Restore pending"
+            present?()
+        }
+        let leaving = quitting
+        quitting = false
+        disconnecting = false
+        queued = false
+        if leaving { onQuit?(success) }
+    }
+
 }
