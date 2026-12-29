@@ -79,13 +79,15 @@ NOTARY_PROFILE="your-notary-profile" ./build.sh
 
 The release build signs with the hardened runtime, submits for notarization and staples the ticket before packaging. Check the downloaded ZIP on a clean Mac before distributing it.
 
-## Slack distribution
+## Slack configuration for maintainers
+
+The Mac app starts sign-in when someone clicks **Connect to Slack**. No developer account or manual token setup is needed. [Now Playing in the Slack developer dashboard](https://api.slack.com/apps/A0D0T7M057T) uses [unlisted distribution](https://docs.slack.dev/app-management/distribution/). Some workspaces require admin approval or a Marketplace listing.
+
+Slack’s [desktop OAuth flow with PKCE](https://docs.slack.dev/authentication/using-pkce/) uses a public client ID. The app generates a fresh verifier and state for each sign-in and expires the attempt after five minutes. A generic Slack install link skips that step. Never embed a client secret or workspace token in the app.
+
+The [Slack manifest](slack-app-manifest.json) and [OAuth code](menubar/Slack.swift) use the exact callback `io.github.dp3000.nowplaying://slack/callback`. [Info.plist](build-tools/Info.plist) registers the `io.github.dp3000.nowplaying` scheme with macOS. Slack issues rotating user tokens for this custom scheme even when the general token rotation setting is off. The app stores them in Keychain and refreshes them as needed.
 
 The [Sorbet app icon](assets/slack-icons/glass-wave-sorbet.png) and [transparent workspace emoji](assets/slack-emoji/now-playing.png) can be uploaded separately. The song status uses Slack’s built-in music notes emoji.
-
-[Now Playing in the Slack developer dashboard](https://api.slack.com/apps/A0D0T7M057T) is enabled for [unlisted distribution](https://docs.slack.dev/app-management/distribution/). Share the Mac app with pilot users and have them start from **Connect to Slack**. The generic Slack install link cannot initiate the desktop app’s [PKCE exchange](https://docs.slack.dev/authentication/using-pkce/).
-
-The production client ID is public. The [manifest](slack-app-manifest.json), app URL scheme in [Info.plist](build-tools/Info.plist), and [OAuth implementation](menubar/Slack.swift) must agree on `io.github.dp3000.nowplaying://slack/callback`. Each attempt generates a one-time verifier and state, expires in five minutes, and uses rotating user tokens. Never include a client secret or workspace token in the app.
 
 ## Support the project
 
