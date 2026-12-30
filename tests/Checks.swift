@@ -1,6 +1,5 @@
 import Foundation
 import ImageIO
-import QuartzCore
 
 func check(_ condition: Bool, _ label: String) {
     if !condition { fatalError("FAILED: \(label)") }
@@ -74,8 +73,10 @@ final class Stub: URLProtocol {
 @main
 struct Checks {
     @MainActor static func main() async throws {
-        checkMenuBar()
-        checkBeatMeter()
+        let plist = try Data(contentsOf: URL(fileURLWithPath: "build-tools/Info.plist"))
+        let info = try PropertyListSerialization.propertyList(from: plist, format: nil) as! JSON
+        check(info.keys.filter { $0.hasSuffix("UsageDescription") } == ["NSAppleEventsUsageDescription"],
+              "The only macOS permission declared is Automation for Music")
         let manifest = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: "slack-app-manifest.json"))) as! JSON
         let oauth = manifest["oauth_config"] as! JSON
         let scopes = oauth["scopes"] as! [String:[String]]
@@ -284,81 +285,5 @@ struct Checks {
         try await sync.resolvePhoto(restore: false)
         check(!disk.needsRestore && !disk.choices.art && client.photos == [artwork],
               "Retrying Keep Current Photo commits the decision without another upload")
-    }
-
-    @MainActor static func checkMenuBar() {
-        func icon(_ playing: Bool, syncing: Bool = true, error: String? = nil, reduced: Bool = false) -> MenuBarIcon {
-            MenuBarIcon(playing: playing, syncing: syncing, error: error, reduceMotion: reduced)
-        }
-        check(icon(true) == .animated && icon(false) == .idle && icon(true, syncing: false) == .idle,
-              "Animate only during playback with sync enabled")
-        check(icon(true, reduced: true) == .idle && icon(true, error: "Offline") == .warning("Offline"),
-              "Reduce Motion and warnings take priority over animation")
-        check(MenuBarIcon.playbackHint("Playing") == true && MenuBarIcon.playbackHint("Paused") == false &&
-              MenuBarIcon.playbackHint("Stopped") == false && MenuBarIcon.playbackHint(nil) == nil,
-              "Music notifications distinguish playback, pause, stop and missing state")
-        let layer = Equalizer.makeLayer()
-        let bars = layer.sublayers ?? []
-        let levels = BeatMeter.Levels(0, 0.25, 0.5, 0.75, 1, 0, 0, 0)
-        let next = Equalizer.apply(levels, previous: .zero, to: layer)
-        check(bars.count == 5 && Set(bars.map { $0.bounds.height }).count == 5 && bars.allSatisfy {
-            $0.animationKeys() == nil && $0.bounds.height >= $0.bounds.width && $0.frame.maxY <= layer.bounds.height
-        }, "Five independent bar heights follow audio without canned animations")
-        let falling = Equalizer.apply(.zero, previous: next, to: layer)
-        check(falling[4] > 0 && falling[4] < next[4], "Smooth release between audio peaks")
-    }
-
-    static func checkBeatMeter() {
-        func tone(_ hz: Double, _ rate: Int) -> [Float] {
-            (0..<(rate / 100)).map { Float(0.3 * sin(2 * Double.pi * hz * Double($0) / Double(rate))) }
-        }
-        for rate in [44100, 48000] {
-            let silence = [Float](repeating: 0, count: rate / 100)
-            var meter = BeatMeter(sampleRate: Double(rate))
-            check(silence.withUnsafeBufferPointer { meter.consume($0) } == .zero, "Silence stays still at \(rate) Hz")
-            let kick = tone(100, rate)
-            let hits = [0, 24, 73, 91, 158]
-            var detected = [Int]()
-            for index in 0..<230 {
-                let signal = hits.contains(index) ? kick : silence
-                let value = signal.withUnsafeBufferPointer { meter.consume($0) }!
-                if value[0] > 0.85 { detected.append(index) }
-            }
-            check(detected == hits, "Bass hits follow irregular timing within 10 ms at \(rate) Hz")
-            for (band, frequency) in [75.0, 240, 800, 2500, 8000].enumerated() {
-                var analyzer = BeatMeter(sampleRate: Double(rate))
-                let samples = tone(frequency, rate)
-                let response = samples.withUnsafeBufferPointer { analyzer.consume($0) }!
-                check(response[band] == response.max() && response[band] > 0.85,
-                      "Band \(band + 1) responds to \(Int(frequency)) Hz at \(rate) Hz")
-            }
-            var fragmented = BeatMeter(sampleRate: Double(rate))
-            let first = Array(kick.prefix(91)).withUnsafeBufferPointer { fragmented.consume($0) }
-            let last = Array(kick.dropFirst(91)).withUnsafeBufferPointer { fragmented.consume($0) }
-            check(first == nil && (last?[0] ?? 0) > 0.85, "Analyze split audio buffers without losing attacks")
-            let tail = (kick + silence + silence).withUnsafeBufferPointer { fragmented.consume($0) }
-            check((tail?[0] ?? 0) > 0.85, "Preserve peaks inside a long buffer")
-        }
-
-        // An off-beat midrange tone followed by decaying kicks at two tempos.
-        // The tone must not suppress the first kick or trigger a second pulse on its tail.
-        let times = [0.10, 0.57, 1.04, 1.51, 1.98, 2.45, 2.92, 3.39, 3.80, 4.21, 4.62, 5.03]
-        var mixed = BeatMeter(sampleRate: 48000)
-        var previous: Float = 0
-        var measured: [Double] = []
-        for start in stride(from: 0, to: 48000 * 6, by: 512) {
-            let samples: [Float] = (start..<(start + 512)).map { frame in
-                let t = Double(frame) / 48000
-                let dt = t - (times.last { $0 <= t } ?? -1)
-                let kick = 0.65 * exp(-dt * 19) * sin(2 * .pi * 74 * dt)
-                return Float(kick + (t < 5.25 ? 0.07 * sin(2 * .pi * 720 * t) : 0))
-            }
-            if let level = samples.withUnsafeBufferPointer({ mixed.consume($0) })?[0] {
-                if level > 0.8 && previous <= 0.8 { measured.append(Double(start + 512) / 48000) }
-                previous = level
-            }
-        }
-        check(measured.count == times.count && zip(measured, times).allSatisfy { abs($0 - $1) < 0.033 }
-              && previous < 0.01, "Tempo change without missed beats or double triggers, then silence")
     }
 }

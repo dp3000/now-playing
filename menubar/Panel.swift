@@ -88,10 +88,6 @@ struct Panel: View {
                     Text(model.busy ? "Updating…" : model.note).font(.callout)
                         .foregroundStyle(.secondary).multilineTextAlignment(.center)
                         .padding(.top, model.song == nil ? 16 : 3)
-                    if let status = model.beatStatus {
-                        Label(status, systemImage: "waveform").font(.caption)
-                            .foregroundStyle(.secondary).padding(.top, 5)
-                    }
                 } else {
                     Text(model.choices.art
                          ? "Your photo stays visible until this Mac restores it. Only share artwork you have permission to use."

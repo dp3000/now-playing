@@ -25,10 +25,6 @@ Upgrading from the Python version? [Remove the old background jobs](#upgrading-f
 3. Choose **Song title**, **Album artwork**, or both. Click **Start Syncing**. When macOS asks for access to Music, allow it so Now Playing can read the current track. If needed, review **System Settings → Privacy & Security → Automation**.
 4. Play a song in the Music app on this Mac. Click the five colorful bars in the menu bar to see the current state and change your choices. Closing the window keeps sync running.
 
-On macOS 14.2 or later, **Follow the Beat** makes the bars respond to five frequency bands in Music, with an extra pulse on bass hits. Allow system audio recording when macOS asks. The panel says **Following the beat** when the app detects sound. Right-click the menu bar icon to turn **Follow the Beat** off or on without changing Slack sync.
-
-The icon stays still during pauses, when the Music audio is unavailable, on older Macs running macOS 13 through 14.1, or when Reduce Motion is enabled. If the bars stay still while a song plays, check **System Settings → Privacy & Security → Screen & System Audio Recording** for Now Playing, then toggle **Follow the Beat** off and on.
-
 The app connects to one Slack account at a time. Each person signs in on their own Mac. Your workspace may restrict profile edits or require Marketplace review.
 
 ### What changes
@@ -48,9 +44,9 @@ Before upgrading, check that any profile photos and banners have been restored. 
 
 ## Privacy
 
-The app reads Apple Music playback on this Mac only when syncing is enabled. For artwork missing from Music or potentially stale on streams, it searches Apple’s iTunes catalog using the artist and album or song title. Matching images come from Apple’s image CDN. The app skips these lookups when artwork is off.
+When syncing is enabled, Now Playing uses macOS Automation to read the current track from Music on this Mac. It doesn’t capture audio or request recording permission.
 
-**Follow the Beat** uses a private Core Audio tap limited to the Music app's output during playback. It analyzes the signal in memory on this Mac. It never uses the microphone, captures the screen, saves audio or sends audio to Slack. You can decline audio access and still sync your song title and artwork.
+For artwork missing from Music or potentially stale on streams, the app searches Apple’s iTunes catalog using the artist and album or song title. Matching images come from Apple’s image CDN. The app skips these lookups when artwork is off.
 
 Slack receives the selected profile updates. People who can see your Slack profile may see your music. The app requests two user permissions, which Slack grants at the profile level.
 
