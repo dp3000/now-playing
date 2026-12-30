@@ -5,6 +5,7 @@ import Combine
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var model = Model()
+    private let updates = Updates()
     private var item: NSStatusItem!
     private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 396, height: 492),
                                   styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
@@ -29,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.center()
         model.present = { [weak self] in self?.show() }
         model.onQuit = { [weak self] in self?.finishQuit(restored: $0) }
+        updates.start()
         iconUpdates = model.$error.removeDuplicates().sink { [weak self] in self?.displayIcon(error: $0) }
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(trackChanged), name: .init("com.apple.Music.playerInfo"), object: nil)
@@ -62,6 +64,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if NSApp.currentEvent?.type == .rightMouseUp {
             let menu = NSMenu()
             menu.addItem(withTitle: "Now Playing…", action: #selector(show), keyEquivalent: "").target = self
+            menu.addItem(.separator())
+            updates.addItems(to: menu)
             menu.addItem(.separator())
             menu.addItem(withTitle: "Quit Now Playing", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
             item.menu = menu

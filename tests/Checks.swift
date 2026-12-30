@@ -1,5 +1,6 @@
-import Foundation
+import AppKit
 import ImageIO
+import Sparkle
 
 func check(_ condition: Bool, _ label: String) {
     if !condition { fatalError("FAILED: \(label)") }
@@ -77,6 +78,7 @@ struct Checks {
         let info = try PropertyListSerialization.propertyList(from: plist, format: nil) as! JSON
         check(info.keys.filter { $0.hasSuffix("UsageDescription") } == ["NSAppleEventsUsageDescription"],
               "The only macOS permission declared is Automation for Music")
+        checkUpdates(info)
         let manifest = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: "slack-app-manifest.json"))) as! JSON
         let oauth = manifest["oauth_config"] as! JSON
         let scopes = oauth["scopes"] as! [String:[String]]
@@ -179,6 +181,27 @@ struct Checks {
         let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
         check(image.width == 640 && image.height == 640, "Slack photo encoding")
         try await checkPhotoOwnership(track, jpeg)
+    }
+
+    @MainActor static func checkUpdates(_ info: JSON) {
+        check(info["SUFeedURL"] as? String == "https://github.com/dp3000/now-playing/releases/latest/download/appcast.xml"
+              && Data(base64Encoded: info["SUPublicEDKey"] as? String ?? "")?.count == 32,
+              "Use the stable GitHub release feed and a Sparkle public key")
+        check(["SURequireSignedFeed", "SURequireFeedBundleIdentifier", "SUVerifyUpdateBeforeExtraction"]
+            .allSatisfy { info[$0] as? Bool == true }, "Require a signed feed for this app and verify downloads before extraction")
+        check(info["SUEnableAutomaticChecks"] as? Bool == true && info["SUAutomaticallyUpdate"] as? Bool == true,
+              "Automatic checks and installation are enabled by default")
+
+        // Build the menu without starting the scheduler or contacting GitHub.
+        let updates = Updates()
+        let menu = NSMenu()
+        updates.addItems(to: menu)
+        let manual = menu.item(withTitle: "Check for Updates…")
+        check(manual?.target is SPUStandardUpdaterController &&
+              manual?.action == #selector(SPUStandardUpdaterController.checkForUpdates(_:)),
+              "Sparkle handles manual checks and menu validation")
+        let automatic = menu.item(withTitle: "Automatically Check for Updates")
+        check(automatic?.target === updates && automatic?.action != nil, "Automatic checks can be changed from the menu")
     }
 
     @MainActor static func checkRenewal(_ expired: Session, _ config: URLSessionConfiguration) async throws {
