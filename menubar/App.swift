@@ -11,9 +11,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                   backing: .buffered, defer: false)
     private var timer: Timer?
     private var iconUpdates: AnyCancellable?
-    private var visualizer: MusicVisualizer?
-    @Published private var followBeat = !UserDefaults.standard.bool(forKey: "disableBeat")
-    private let playbackHints = PassthroughSubject<Bool, Never>()
     private var terminating = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -32,7 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.center()
         model.present = { [weak self] in self?.show() }
         model.onQuit = { [weak self] in self?.finishQuit(restored: $0) }
-        observeIcon()
+        iconUpdates = model.$error.removeDuplicates().sink { [weak self] in self?.displayIcon(error: $0) }
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(trackChanged), name: .init("com.apple.Music.playerInfo"), object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -43,50 +40,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !model.started || model.error != nil { show() }
     }
 
-    private func observeIcon() {
-        let workspace = NSWorkspace.shared
-        let reduceMotion = workspace.notificationCenter
-            .publisher(for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification)
-            .map { _ in workspace.accessibilityDisplayShouldReduceMotion }
-            .prepend(workspace.accessibilityDisplayShouldReduceMotion)
-        let enabled = model.$started.combineLatest(model.$choices, $followBeat).map { $0 && $1.active && $2 }
-        iconUpdates = model.$song.map { $0 != nil }.merge(with: playbackHints)
-            .combineLatest(enabled, model.$error, reduceMotion)
-            .map { MenuBarIcon(playing: $0, syncing: $1, error: $2, reduceMotion: $3) }
-            .removeDuplicates()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] in self?.displayIcon($0) }
-    }
-
-    private func displayIcon(_ icon: MenuBarIcon) {
+    private func displayIcon(error: String?) {
         guard let button = item.button else { return }
-        visualizer?.stop()
-        visualizer = nil
-        model.beatStatus = nil
-        button.toolTip = "Now Playing"
-        button.setAccessibilityLabel("Now Playing")
-        button.image = Sorbet.menuBarIcon
-        switch icon {
-        case .idle:
-            break
-        case .warning(let message):
-            button.toolTip = message
-            button.setAccessibilityLabel("Now Playing. " + message)
-            button.image = NSImage(systemSymbolName: "exclamationmark.circle", accessibilityDescription: message)
-        case .animated:
-            if #available(macOS 14.2, *) {
-                visualizer = MusicVisualizer(button: button) { [weak self] in self?.model.beatStatus = $0 }
-            }
+        if let error {
+            button.toolTip = error
+            button.setAccessibilityLabel("Now Playing. " + error)
+            button.image = NSImage(systemSymbolName: "exclamationmark.circle", accessibilityDescription: error)
+        } else {
+            button.toolTip = "Now Playing"
+            button.setAccessibilityLabel("Now Playing")
+            button.image = Sorbet.menuBarIcon
         }
     }
 
-    @objc private func trackChanged(_ notification: Notification) {
+    @objc private func trackChanged(_: Notification) {
         guard model.started else { return }
-        // Update the icon immediately, ahead of the debounced profile sync.
-        if model.choices.active,
-           let playing = MenuBarIcon.playbackHint(notification.userInfo?["Player State"] as? String) {
-            playbackHints.send(playing)
-        }
         model.refresh(afterChange: true)
     }
 
@@ -94,11 +62,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if NSApp.currentEvent?.type == .rightMouseUp {
             let menu = NSMenu()
             menu.addItem(withTitle: "Now Playing…", action: #selector(show), keyEquivalent: "").target = self
-            if #available(macOS 14.2, *) {
-                let beat = menu.addItem(withTitle: "Follow the Beat", action: #selector(toggleBeat), keyEquivalent: "")
-                beat.target = self
-                beat.state = followBeat ? .on : .off
-            }
             menu.addItem(.separator())
             menu.addItem(withTitle: "Quit Now Playing", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
             item.menu = menu
@@ -107,11 +70,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if window.isKeyWindow && window.isVisible {
             window.orderOut(nil)
         } else { show() }
-    }
-
-    @objc private func toggleBeat() {
-        followBeat.toggle()
-        UserDefaults.standard.set(!followBeat, forKey: "disableBeat")
     }
 
     @objc func show() {
@@ -147,7 +105,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             quit = alert.runModal() == .alertSecondButtonReturn
         }
         terminating = quit
-        if quit { visualizer?.stop() }
         NSApp.reply(toApplicationShouldTerminate: quit)
     }
 }

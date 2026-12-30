@@ -15,7 +15,6 @@ final class Model: ObservableObject {
     @Published private(set) var error: String?
     @Published private(set) var note = "Waiting for Apple Music"
     @Published private(set) var song: Song?
-    @Published var beatStatus: String?
     @Published private(set) var uncertain = false
     @Published private(set) var blocked = false
     var present: (() -> Void)?
