@@ -8,11 +8,18 @@
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleExecutable</key><string>NowPlaying</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>3</string>
-  <key>CFBundleShortVersionString</key><string>2.1</string>
+  <key>CFBundleVersion</key><string>4</string>
+  <key>CFBundleShortVersionString</key><string>2.2</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>LSMultipleInstancesProhibited</key><true/>
+  <key>SUFeedURL</key><string>https://github.com/dp3000/now-playing/releases/latest/download/appcast.xml</string>
+  <key>SUPublicEDKey</key><string>csSi5fZhSRhNfw5pY7YoxA8DROGLh2YgaCqA4w5hqHU=</string>
+  <key>SUVerifyUpdateBeforeExtraction</key><true/>
+  <key>SURequireSignedFeed</key><true/>
+  <key>SURequireFeedBundleIdentifier</key><true/>
+  <key>SUEnableAutomaticChecks</key><true/>
+  <key>SUAutomaticallyUpdate</key><true/>
   <key>NSAppleEventsUsageDescription</key>
   <string>Now Playing reads the current song and album artwork from Apple Music to update the parts of your Slack profile you choose.</string>
   <key>CFBundleURLTypes</key>

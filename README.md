@@ -18,6 +18,14 @@ Upgrading from the Python version? [Remove the old background jobs](#upgrading-f
 2. Drag **Now Playing.app** to **Applications** and open it.
 3. Look for the five colorful bars in the menu bar at the top of your screen.
 
+### Updates
+
+**Upgrading from 2.0 or 2.1?** Right-click the menu bar icon, choose **Quit Now Playing**, and let the app restore your Slack profile. Download the latest ZIP, replace your existing app, and reopen it. Your connection and sync choices carry over.
+
+Starting with 2.2, Now Playing checks for updates daily while running. It downloads updates in the background and normally installs them when you quit. If an update needs your attention, Sparkle may ask you to approve it or restart the app.
+
+Right-click the menu bar icon and choose **Check for Updates…** to check now. Turn off **Automatically Check for Updates** in the same menu to switch to manual checks.
+
 ## Connect to Slack
 
 1. Click **Connect to Slack**, select your workspace in the browser, and review the two profile permissions. If Slack requires an admin to approve the app, request approval and connect again after approval.
@@ -46,6 +54,8 @@ Before upgrading, check that any profile photos and banners have been restored. 
 
 When syncing is enabled, Now Playing uses macOS Automation to read the current track from Music on this Mac. It doesn’t capture audio or request recording permission.
 
+[Sparkle](https://sparkle-project.org/) contacts GitHub for the signed update feed and downloads, independently of Slack sync. Update checks don’t include your song, artwork or Slack credentials.
+
 For artwork missing from Music or potentially stale on streams, the app searches Apple’s iTunes catalog using the artist and album or song title. Matching images come from Apple’s image CDN. The app skips these lookups when artwork is off.
 
 Slack receives the selected profile updates. People who can see your Slack profile may see your music. The app requests two user permissions, which Slack grants at the profile level.
@@ -66,14 +76,24 @@ With Xcode command line tools on a Mac, run the following from the project root.
 ./build.sh
 ```
 
-The checks use simulated responses and never authorize an account or write to Slack. The build creates a universal Intel and Apple silicon bundle at `dist/Now Playing.app` and a ZIP at `dist/Now-Playing.zip`. The default build is ad hoc signed for local testing. To prepare a public download, use a Developer ID Application identity and a configured notarytool Keychain profile.
+The first run downloads a pinned Sparkle release from GitHub. [The setup script](build-tools/sparkle.sh) verifies its SHA-256 checksum before extraction. The checks build the update menu without starting the scheduler and simulate Slack responses. They never authorize an account or write to Slack.
+
+The build creates a universal Intel and Apple silicon bundle at `dist/Now Playing.app` and a ZIP at `dist/Now-Playing.zip`. The default build is ad hoc signed for local testing.
+
+### Publish an update
+
+Increment the integer `CFBundleVersion` for every release and set `CFBundleShortVersionString` to the visible version in [Info.plist](build-tools/Info.plist). Sparkle compares the build numbers.
+
+Release builds need a Developer ID Application identity, a configured notarytool profile and the matching [Sparkle signing key](https://sparkle-project.org/documentation/#eddsa-ed25519-signatures) in Keychain under the account `io.github.dp3000.nowplaying`. Keep a secure backup of this key. Generating a different key on another Mac will break updates for existing installations.
 
 ```sh
 SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
 NOTARY_PROFILE="your-notary-profile" ./build.sh
 ```
 
-The release build signs with the hardened runtime, submits for notarization and staples the ticket before packaging. Check the downloaded ZIP on a clean Mac before distributing it.
+The release build signs the app and its helpers, notarizes the app and staples the ticket before creating the ZIP. It then signs the final ZIP and the update feed. Push the tag `v<version>` for the exact source you built. Attach **both** `dist/Now-Playing.zip` and `dist/appcast.xml` to the same GitHub release before marking it latest. Keep their filenames and contents unchanged.
+
+The [stable feed](https://github.com/dp3000/now-playing/releases/latest/download/appcast.xml) points to the ZIP under its versioned tag. Verify both public downloads against the local files and check the downloaded app on a clean Mac.
 
 ## Slack configuration for maintainers
 

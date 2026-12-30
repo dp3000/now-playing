@@ -29,7 +29,8 @@ jobs:
       # The app uses swiftc directly. Compile once for the runner without signing or running the app.
       - name: Compile the app and icon generator
         run: |
-          swiftc -target "$(uname -m)-apple-macosx13.0" menubar/*.swift -o "$RUNNER_TEMP/NowPlaying"
+          sparkle=$(./build-tools/sparkle.sh)
+          swiftc -F "$sparkle" -target "$(uname -m)-apple-macosx13.0" menubar/*.swift -o "$RUNNER_TEMP/NowPlaying"
           swiftc menubar/Artwork.swift build-tools/Icon.swift -o "$RUNNER_TEMP/icon"
       - uses: github/codeql-action/analyze@faf3e3d1797bc5b1e86869552ce4a683cbc8d678 # v4.39.7
         with:
