@@ -1,13 +1,18 @@
 import Cocoa
 import SwiftUI
 import Combine
+import UserNotifications
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     private lazy var model = Model()
+    private let recaps = RecapController(archive: RecapArchive(
+        root: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/io.github.dp3000.nowplaying/Recaps"),
+        resources: Bundle.main.resourceURL ?? Bundle.main.bundleURL))
+    private var recapWindow: NSWindow?
     private let updates = Updates()
     private var item: NSStatusItem!
-    private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 396, height: 492),
+    private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 396, height: 548),
                                   styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                                   backing: .buffered, defer: false)
     private var timer: Timer?
@@ -15,6 +20,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var terminating = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // The accessory app has no storyboard to install standard editor shortcuts.
+        let main = NSMenu()
+        let edit = NSMenu(title: "Edit")
+        main.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        NSApp.mainMenu = main
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
             button.target = self
@@ -26,7 +40,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
         window.isMovableByWindowBackground = true
-        window.contentView = NSHostingView(rootView: Panel(model: model))
+        window.contentView = NSHostingView(rootView: Panel(model: model, recaps: recaps) { [weak self] in
+            self?.showRecap()
+        })
         window.center()
         model.present = { [weak self] in self?.show() }
         model.onQuit = { [weak self] in self?.finishQuit(restored: $0) }
@@ -35,11 +51,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(trackChanged), name: .init("com.apple.Music.playerInfo"), object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
-        timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.model.tick() }
+            self, selector: #selector(trackChanged), name: NSWorkspace.didWakeNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(suspendRecaps), name: NSWorkspace.willSleepNotification, object: nil)
+        UNUserNotificationCenter.current().delegate = self
+        recaps.onReady = { recap in
+            guard UserDefaults.standard.bool(forKey: "recapReminders") else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "Your daily recap is ready"
+            content.body = "Review \(recap.shortDate) in Now Playing."
+            let request = UNNotificationRequest(identifier: "daily-recap", content: content, trigger: nil)
+            UNUserNotificationCenter.current().add(request) { _ in }
         }
-        if !model.started || model.error != nil { show() }
+        recaps.tick()
+        timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.recaps.tick()
+                self?.model.tick()
+            }
+        }
+        if CommandLine.arguments.contains("--show-recap") { showRecap() }
+        else if (!model.started && !recaps.enabled) || model.error != nil || recaps.failure != nil { show() }
     }
 
     private func displayIcon(error: String?) {
@@ -55,13 +87,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func trackChanged(_: Notification) {
-        guard model.started else { return }
-        model.refresh(afterChange: true)
+    @objc private func trackChanged(_ notification: Notification) {
+        if notification.name == NSWorkspace.didWakeNotification { recaps.suspend() }
+        recaps.tick()
+        if notification.name == NSWorkspace.didWakeNotification { model.tick() }
+        else if model.started { model.refresh(afterChange: true) }
     }
 
-    @objc private func woke(_: Notification) {
-        model.tick()
+    @objc private func suspendRecaps() { recaps.suspend() }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse, withCompletionHandler completion: @escaping () -> Void) {
+        Task { @MainActor in
+            recaps.selection = recaps.drafts.first(where: { !$0.preview })?.id
+            showRecap()
+            completion()
+        }
+    }
+
+    @objc private func showRecap() {
+        if recapWindow == nil {
+            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 710),
+                                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                 backing: .buffered, defer: false)
+            panel.title = "Daily Recap"
+            panel.isReleasedWhenClosed = false
+            panel.contentView = NSHostingView(rootView: RecapView(controller: recaps))
+            panel.center()
+            recapWindow = panel
+        }
+        if recapWindow?.isVisible == false, let latest = recaps.drafts.first(where: { !$0.preview }) {
+            recaps.selection = latest.id
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        recapWindow?.makeKeyAndOrderFront(nil)
     }
 
     @objc private func deleteLocalData() {
@@ -73,6 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if NSApp.currentEvent?.type == .rightMouseUp {
             let menu = NSMenu()
             menu.addItem(withTitle: "Now Playing…", action: #selector(show), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Daily Recap…", action: #selector(showRecap), keyEquivalent: "").target = self
             menu.addItem(.separator())
             updates.addItems(to: menu)
             if model.canErase {

@@ -7,6 +7,7 @@ sparkle=$(./build-tools/sparkle.sh)
 swiftc -F "$sparkle" -typecheck menubar/*.swift
 swiftc menubar/Artwork.swift build-tools/Icon.swift -o .build/test-icon
 .build/test-icon assets/Sorbet.png .build/Icon.png
+cp assets/Sorbet.png assets/SorbetRecord.png .build/
 swiftc -F "$sparkle" -Xlinker -rpath -Xlinker "$sparkle" \
-  menubar/{Slack,Sync,LocalStore,Model,Music,Updates}.swift tests/*.swift -o .build/checks
+  menubar/{Slack,Sync,LocalStore,Model,Music,Updates,ListeningHistory,Recap,RecapArchive,RecapArt,RecapController}.swift tests/*.swift -o .build/checks
 .build/checks
