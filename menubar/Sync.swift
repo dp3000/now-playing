@@ -71,27 +71,6 @@ struct SyncState: Codable {
     var needsRestore: Bool { status != nil || backup != nil }
 }
 
-enum StateFile {
-    static let directory = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/io.github.dp3000.nowplaying")
-    static let url = directory.appendingPathComponent("sync.json")
-
-    static func load() throws -> SyncState? {
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return try JSONDecoder().decode(SyncState.self, from: Data(contentsOf: url))
-    }
-
-    static func save(_ value: SyncState) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
-        try JSONEncoder().encode(value).write(to: url, options: .atomic)
-    }
-
-    static func remove() throws {
-        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-    }
-}
-
 @MainActor
 final class Sync {
     private let client: ProfileClient
@@ -100,7 +79,7 @@ final class Sync {
     private var lastPhotoChange = Date.distantPast
     private var lastStatusChange = Date.distantPast
 
-    init(client: ProfileClient, state: SyncState, save: @escaping (SyncState) throws -> Void = StateFile.save) {
+    init(client: ProfileClient, state: SyncState, save: @escaping (SyncState) throws -> Void) {
         self.client = client
         self.state = state
         self.save = save
@@ -127,7 +106,8 @@ final class Sync {
         let previousStatus = state.status
         do {
             if let note = try await updateTitle(title, profile: profile, now: now) { notes.append(note) }
-        } catch { statusError = error }
+        } catch SlackError.revoked { throw SlackError.revoked }
+        catch { statusError = error }
         if current(), image != nil || state.backup != nil {
             // A manual photo edit can race a status write, including one that failed.
             let refresh = state.status != previousStatus || statusError != nil
@@ -226,6 +206,9 @@ final class Sync {
         var uploaded: String?
         do {
             uploaded = try await client.photo(cover)
+        } catch SlackError.revoked {
+            // Erase immediately, even if a final state write would fail.
+            throw SlackError.revoked
         } catch let error as SlackError where error.rulesOutPhotoChange {
             // Slack can report an error even after applying a change.
             state.backup?.pending = false

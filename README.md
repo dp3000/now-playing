@@ -20,7 +20,7 @@ Upgrading from the Python version? [Remove the old background jobs](#upgrading-f
 
 ### Updates
 
-**Upgrading from 2.0 or 2.1?** Right-click the menu bar icon, choose **Quit Now Playing**, and let the app restore your Slack profile. Download the latest ZIP, replace your existing app, and reopen it. Your connection and sync choices carry over.
+**Upgrading from 2.0 or 2.1?** Right-click the menu bar icon, choose **Quit Now Playing**, and let the app restore your Slack profile. Download the latest ZIP, replace your existing app, and reopen it. If your saved connection has expired, sign in again and check your Slack photo.
 
 Starting with 2.2, Now Playing checks for updates daily while running. It downloads updates in the background and normally installs them when you quit. If an update needs your attention, Sparkle may ask you to approve it or restart the app.
 
@@ -65,7 +65,19 @@ Slack receives the selected profile updates. People who can see your Slack profi
 | `users.profile:read` | Read the connected member’s status and current photo to protect manual edits and back up the photo. |
 | `users.profile:write` | Set and clear the song status, upload a cover and restore the previous photo or default avatar. |
 
-There is no bot, analytics service or Now Playing server. The app requests no message, file or channel access. Slack access and refresh tokens live in macOS Keychain. The app stores the account identifier, preferences, last status it set and any active photo backup in `~/Library/Application Support/io.github.dp3000.nowplaying/sync.json`. It clears the backup after successful restoration and removes the state file on disconnect. Slack and Apple apply their own retention policies to requests they receive.
+The Mac app talks directly to Slack and has no bot, analytics service or message, file or channel access. Slack and Apple apply their own retention policies to requests they receive.
+
+### Local Slack data in version 2.3
+
+The app encrypts the entire contents of `~/Library/Application Support/io.github.dp3000.nowplaying/sync.json` with AES-256-GCM. This includes the account identifier, preferences, last synced status and any photo backup. The random key, Slack credentials and last verification time stay in macOS Keychain. Earlier versions used plaintext JSON. The first successful upgrade encrypts the file in place. Older versions cannot open the new format.
+
+Now Playing checks access on launch and about every six hours while connected, including when sharing is off. Confirmed revocation or account deactivation clears the local connection and backup. After 14 calendar days without verified Slack access, the app deletes that data the next time it can run, even if a photo still needs restoring. You may need to sign in again and set your photo manually.
+
+**Before uninstalling**, pause Music, let the app restore your profile and use **Disconnect**. To erase this Mac's data without contacting Slack, right-click the menu bar icon and choose **Delete Local Slack Data…**. This permanently discards the backup. Check your profile and revoke access in Slack separately. Repeat on each Mac.
+
+Trashing the app does not erase its data. A powered-off Mac or a locked Keychain can delay cleanup. If necessary, reinstall and open the app on the same Mac. If macOS prevents removal of a Keychain entry but allows updates, Now Playing clears the saved credentials and encryption key and verifies that only a placeholder remains.
+
+See the [privacy policy](https://now-playing-mac.vercel.app/privacy/) and [support and removal instructions](https://now-playing-mac.vercel.app/support/#remove).
 
 ## Build and test
 

@@ -35,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(trackChanged), name: .init("com.apple.Music.playerInfo"), object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(trackChanged), name: NSWorkspace.didWakeNotification, object: nil)
+            self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
         timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.model.tick() }
         }
@@ -60,12 +60,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.refresh(afterChange: true)
     }
 
+    @objc private func woke(_: Notification) {
+        model.tick()
+    }
+
+    @objc private func deleteLocalData() {
+        show()
+        model.confirmErase = true
+    }
+
     @objc private func clicked() {
         if NSApp.currentEvent?.type == .rightMouseUp {
             let menu = NSMenu()
             menu.addItem(withTitle: "Now Playing…", action: #selector(show), keyEquivalent: "").target = self
             menu.addItem(.separator())
             updates.addItems(to: menu)
+            if model.canErase {
+                menu.addItem(.separator())
+                menu.addItem(withTitle: "Delete Local Slack Data…", action: #selector(deleteLocalData),
+                             keyEquivalent: "").target = self
+            }
             menu.addItem(.separator())
             menu.addItem(withTitle: "Quit Now Playing", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
             item.menu = menu

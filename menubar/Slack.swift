@@ -92,14 +92,18 @@ struct Session: Codable {
     }
 }
 
-enum Keychain {
-    private static var query: JSON {
+struct Keychain: SecretStore {
+    // On the file-based macOS Keychain a zero-length update can leave the
+    // previous bytes intact. A single zero byte cannot encode a session.
+    private static let erased = Data([0])
+
+    private var query: JSON {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: "io.github.dp3000.nowplaying.slack",
          kSecAttrAccount as String: "current"]
     }
 
-    static func load() throws -> Session? {
+    func read() throws -> Data? {
         var item: CFTypeRef?
         var read = query
         read[kSecReturnData as String] = true
@@ -108,11 +112,11 @@ enum Keychain {
         guard status == errSecSuccess, let data = item as? Data else {
             throw Problem("Unlock your Keychain, then reopen Now Playing.")
         }
-        return try JSONDecoder().decode(Session.self, from: data)
+        return data == Self.erased ? nil : data
     }
 
-    static func save(_ session: Session) throws {
-        let value = [kSecValueData as String: try JSONEncoder().encode(session)]
+    func write(_ data: Data) throws {
+        let value = [kSecValueData as String: data]
         var status = SecItemUpdate(query as CFDictionary, value as CFDictionary)
         if status == errSecItemNotFound {
             var add = query.merging(value) { _, new in new }
@@ -122,8 +126,18 @@ enum Keychain {
         guard status == errSecSuccess else { throw Problem("Couldn’t save access in Keychain. Unlock it and retry.") }
     }
 
-    static func delete() throws {
+    func delete() throws {
         let status = SecItemDelete(query as CFDictionary)
+        if status == errSecInvalidOwnerEdit {
+            // Some upgraded items allow updates but reject deletion. Clear the
+            // entire payload (including the file key) and verify before success.
+            let value = [kSecValueData as String: Self.erased]
+            let result = SecItemUpdate(query as CFDictionary, value as CFDictionary)
+            guard result == errSecSuccess || result == errSecItemNotFound, try read() == nil else {
+                throw Problem("Couldn’t clear the saved Slack connection. Unlock Keychain and retry.")
+            }
+            return
+        }
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw Problem("Unlock Keychain to remove Slack access.")
         }
@@ -131,12 +145,12 @@ enum Keychain {
 }
 
 enum SlackError: LocalizedError {
-    case reconnect, rateLimited, rejected(String)
+    case revoked, reconnect, rateLimited, rejected(String)
 
     // Only known preflight rejections are safe to retry without recovery.
     var rulesOutPhotoChange: Bool {
         switch self {
-        case .reconnect, .rateLimited: return true
+        case .revoked, .reconnect, .rateLimited: return true
         case .rejected(let code):
             return ["bad_image", "access_denied", "missing_scope", "no_permission",
                     "invalid_arguments", "ratelimited", "not_allowed_token_type"].contains(code)
@@ -145,6 +159,7 @@ enum SlackError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .revoked: return "Slack access was revoked."
         case .reconnect: return "Slack access expired. Reconnect to the same account."
         case .rateLimited: return "Slack asked us to wait. Sync will retry automatically."
         case .rejected(let code): return "Slack couldn’t complete the update (\(code))."
@@ -165,10 +180,13 @@ final class Slack: ProfileClient {
     private var pendingRenewal: Session?
     private var retryAt = Date.distantPast
     private let network: URLSession
+    private let checkAccess: () throws -> Void
     private let save: (Session) throws -> Void
     init(session: Session? = nil, config: URLSessionConfiguration = .ephemeral,
-         save: @escaping (Session) throws -> Void = Keychain.save) {
+         checkAccess: @escaping () throws -> Void = {},
+         save: @escaping (Session) throws -> Void) {
         self.session = session
+        self.checkAccess = checkAccess
         self.save = save
         config.timeoutIntervalForResource = 25
         config.httpShouldSetCookies = false
@@ -176,6 +194,7 @@ final class Slack: ProfileClient {
     }
 
     private func send(_ method: String, _ body: Data, type: String, token: String? = nil) async throws -> JSON {
+        try checkAccess()
         if retryAt > Date() { throw SlackError.rateLimited }
         var request = URLRequest(url: URL(string: "https://slack.com/api/" + method)!)
         request.httpMethod = "POST"
@@ -183,6 +202,8 @@ final class Slack: ProfileClient {
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         request.httpBody = body
         let (data, response) = try await network.data(for: request)
+        // A Mac can sleep past the retention deadline with a request in flight.
+        try checkAccess()
         if let http = response as? HTTPURLResponse, http.statusCode == 429 {
             let delay = Double(http.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 60
             retryAt = Date().addingTimeInterval(max(delay, 1))
@@ -194,7 +215,8 @@ final class Slack: ProfileClient {
         }
         guard result["ok"] as? Bool == true else {
             let code = result["error"] as? String ?? "unknown_error"
-            if ["invalid_auth", "token_revoked", "token_expired", "account_inactive", "invalid_refresh_token",
+            if ["token_revoked", "account_inactive"].contains(code) { throw SlackError.revoked }
+            if ["invalid_auth", "token_expired", "invalid_refresh_token",
                 "refresh_token_expired", "invalid_grant", "not_authed"].contains(code) {
                 throw SlackError.reconnect
             }
@@ -212,7 +234,10 @@ final class Slack: ProfileClient {
     }
 
     func connect(_ params: [String: String], expected: String?) async throws {
-        let credentials = try await exchange(params)
+        // An error for a new authorization code says nothing about an older backup.
+        let credentials: Session
+        do { credentials = try await exchange(params) }
+        catch SlackError.revoked { throw SlackError.reconnect }
         guard expected == nil || credentials.account == expected else {
             _ = try? await send("auth.revoke", Data(), type: "application/x-www-form-urlencoded", token: credentials.access)
             throw Problem("Select the previous Slack account to restore its profile before switching.")
@@ -246,9 +271,20 @@ final class Slack: ProfileClient {
         do {
             _ = try await send("auth.revoke", Data(), type: "application/x-www-form-urlencoded", token: token())
         } catch SlackError.reconnect { /* already invalid */ }
-        try Keychain.delete()
+        catch SlackError.revoked { /* already removed */ }
+    }
+
+    func forget() {
+        retryAt = .distantPast
         session = nil
         pendingRenewal = nil
+    }
+
+    func verify() async throws {
+        let result = try await call("auth.test")
+        guard let session, result["team_id"] as? String == session.team,
+              result["user_id"] as? String == session.user else { throw SlackError.reconnect }
+        try save(session)
     }
 
     func profile() async throws -> Profile {
@@ -264,6 +300,7 @@ final class Slack: ProfileClient {
     }
 
     func original(_ url: URL) async throws -> Data {
+        try checkAccess()
         guard let host = url.host?.lowercased(), url.scheme == "https",
               host.hasSuffix(".slack-edge.com") || host.hasSuffix(".slack.com") || host.hasSuffix(".slack-imgs.com")
         else { throw Problem("Can’t safely back up this photo. Your photo hasn’t changed.") }
