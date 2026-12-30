@@ -17,6 +17,9 @@ struct Panel: View {
                 Text(message).foregroundStyle(.secondary).font(.callout)
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 12).accessibilityLabel("Error. " + message)
+            } else if let notice = model.notice {
+                Text(notice).foregroundStyle(.secondary).font(.callout)
+                    .multilineTextAlignment(.center).padding(.top, 10)
             }
             Spacer(minLength: 10)
             actions
@@ -33,6 +36,12 @@ struct Panel: View {
                                         center: .init(x: 0.46, y: 0.19), startRadius: 8, endRadius: 242))
         }
         .tint(accent)
+        .alert("Delete local Slack data?", isPresented: $model.confirmErase) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete Local Data", role: .destructive) { model.eraseLocalData() }
+        } message: {
+            Text("This permanently removes the connection, settings and saved photo from this Mac. It can’t restore your photo or revoke Slack access. Use Disconnect first if possible.")
+        }
         .alert("Disconnect from Slack?", isPresented: $model.confirmDisconnect) {
             Button("Cancel", role: .cancel) {}
             Button("Disconnect", role: .destructive) { model.disconnect() }
@@ -49,8 +58,9 @@ struct Panel: View {
 
     private var welcome: some View {
         VStack(spacing: 0) {
-            Sorbet(size: model.error == nil ? 228 : 182)
-                .frame(height: model.error == nil ? 186 : 146)
+            let compact = model.error != nil || model.notice != nil
+            Sorbet(size: compact ? 182 : 228)
+                .frame(height: compact ? 146 : 186)
             Text(model.reconnect ? "Reconnect Slack" : "Now Playing")
                 .font(.system(size: 31, weight: .bold, design: .rounded)).padding(.top, 6)
             Text("Share your Apple Music song title and album artwork on your Slack profile.")
@@ -124,6 +134,7 @@ struct Panel: View {
 
     @ViewBuilder private var actions: some View {
         if model.blocked {
+            Button("Delete Local Slack Data…") { model.confirmErase = true }.disabled(!model.canErase)
             Button("Quit Now Playing") { NSApp.terminate(nil) }
         } else if signIn {
             Button {
@@ -137,6 +148,9 @@ struct Panel: View {
                 }
             }
             .buttonStyle(PrimaryStyle()).disabled(model.connecting || model.busy)
+            if model.reconnect && model.canErase {
+                Button("Delete Local Slack Data…") { model.confirmErase = true }.padding(.top, 6)
+            }
             Label(model.waiting ? "Finish signing in with Slack in your browser." :
                     "Slack profile access only. You choose what to sync.",
                   systemImage: model.waiting ? "safari" : "lock")

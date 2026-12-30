@@ -8,5 +8,5 @@ swiftc -F "$sparkle" -typecheck menubar/*.swift
 swiftc menubar/Artwork.swift build-tools/Icon.swift -o .build/test-icon
 .build/test-icon assets/Sorbet.png .build/Icon.png
 swiftc -F "$sparkle" -Xlinker -rpath -Xlinker "$sparkle" \
-  menubar/{Slack,Sync,Music,Updates}.swift tests/Checks.swift -o .build/checks
+  menubar/{Slack,Sync,LocalStore,Model,Music,Updates}.swift tests/*.swift -o .build/checks
 .build/checks

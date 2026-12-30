@@ -4,6 +4,8 @@ import AppKit
 final class Model: ObservableObject {
     @Published private(set) var workspace: String?
     @Published private(set) var started = false
+    @Published var confirmErase = false
+    @Published private(set) var notice: String?
     @Published var confirmDisconnect = false
     @Published var confirmRestore = false
     @Published var confirmArt = false
@@ -22,7 +24,12 @@ final class Model: ObservableObject {
     private var auth: Authorization?
     private var timeout: Task<Void, Never>?
     private var sync: Sync?
-    private let client: Slack
+    private let store: LocalStore
+    private let config: URLSessionConfiguration
+    private var client: Slack
+    private var nextCheck = Date.distantPast
+    private var nextLoad = Date.distantPast
+    private var eraseRequested = false
     private var persisted: SyncState?
     private var cachedSong: Song?
     private var cachedCover: Data?
@@ -35,33 +42,96 @@ final class Model: ObservableObject {
     private var disconnecting = false
     private var quitting = false
 
-    init() {
+    init(store: LocalStore = LocalStore(), config: URLSessionConfiguration = .ephemeral) {
+        self.store = store
+        self.config = config
+        client = Slack(config: config, checkAccess: store.checkAccess, save: store.confirm)
+        loadConnection()
+    }
+
+    private func loadConnection() {
+        nextLoad = store.now().addingTimeInterval(300)
         do {
-            persisted = try StateFile.load()
-            let credentials = try Keychain.load()
-            client = Slack(session: credentials)
-        } catch {
-            client = Slack()
-            blocked = true
-            self.error = "Couldn’t read your saved connection. Unlock Keychain and reopen the app. Your local backup is untouched."
-            return
-        }
-        if let credentials = client.session {
-            if let persisted, persisted.account != credentials.account {
-                blocked = true
-                error = "The photo backup belongs to a different Slack account. No changes were made."
-                return
+            let saved = try store.load()
+            blocked = false
+            error = nil
+            persisted = saved.state
+            if let credentials = saved.session {
+                if let persisted, persisted.account != credentials.account {
+                    blocked = true
+                    error = "The photo backup belongs to a different Slack account. No changes were made."
+                    return
+                }
+                client = Slack(session: credentials, config: config, checkAccess: store.checkAccess, save: store.confirm)
+                attach(credentials)
+            } else if persisted != nil {
+                reconnect = true
+                error = "Reconnect to your previous Slack account or delete its local data."
             }
-            attach(credentials)
-        } else if persisted?.needsRestore == true {
-            reconnect = true
-            error = "Reconnect to your previous Slack account to restore your profile."
+        } catch LocalStore.Failure.expired {
+            clearLocalData("Local Slack data expired and was deleted. Check your photo in Slack.")
+        } catch {
+            blocked = true
+            self.error = store.deletionPending ? Self.pendingMessage :
+                "Couldn’t open the saved connection. Unlock Keychain and reopen the app. Your backup is untouched."
+        }
+    }
+
+    var canErase: Bool {
+        !connecting && !quitting && !disconnecting && !eraseRequested && (blocked || workspace != nil || persisted != nil)
+    }
+
+    func eraseLocalData() {
+        guard canErase else { return }
+        cancel()
+        eraseRequested = true
+        busy = true
+        refresh()
+    }
+
+    private static let pendingMessage = "Deletion pending. Unlock Keychain and check folder permissions. Now Playing will retry."
+
+    private func clearLocalData(_ message: String) {
+        cancel()
+        scheduled?.cancel()
+        client.forget()
+        sync = nil
+        persisted = nil
+        started = false
+        workspace = nil
+        reconnect = false
+        uncertain = false
+        song = nil
+        choices = Preferences()
+        cachedCover = nil
+        cachedSong = nil
+        pausedAt = nil
+        note = "Waiting for Apple Music"
+        nextCheck = .distantPast
+        disconnecting = false
+        eraseRequested = false
+        confirmErase = false
+        confirmDisconnect = false
+        confirmRestore = false
+        confirmArt = false
+        do {
+            try store.erase()
+            blocked = false
+            error = nil
+            notice = message
+        } catch {
+            blocked = true
+            notice = nil
+            self.error = Self.pendingMessage
         }
     }
 
     private func attach(_ session: Session) {
         let state = sync?.state ?? persisted ?? SyncState(account: session.account)
-        sync = Sync(client: client, state: state)
+        persisted = nil
+        sync = Sync(client: client, state: state, save: store.save)
+        notice = nil
+        nextCheck = .distantPast
         workspace = session.workspace
         started = state.started
         choices = state.choices
@@ -70,7 +140,9 @@ final class Model: ObservableObject {
     }
 
     func connect() {
-        guard !blocked, !waiting, !running, !connecting else { return }
+        guard !blocked, !waiting, !running, !connecting, !busy else { return }
+        if store.expired { refresh(); return }
+        notice = nil
         error = nil
         let request = Authorization()
         auth = request
@@ -97,6 +169,7 @@ final class Model: ObservableObject {
 
     func callback(_ url: URL) {
         guard let auth else { return }
+        if store.expired { refresh(); return }
         do {
             guard let params = try auth.exchange(for: url) else { return }
             cancel()
@@ -106,7 +179,7 @@ final class Model: ObservableObject {
                 defer {
                     connecting = false
                     present?()
-                    if quitting { enqueue() }
+                    if queued || quitting { enqueue() }
                 }
                 do {
                     try await client.connect(params, expected: sync?.state.account ?? persisted?.account)
@@ -122,6 +195,7 @@ final class Model: ObservableObject {
 
     func apply(_ preferences: Preferences) {
         guard let sync, !busy, !uncertain else { return }
+        if store.expired { refresh(); return }
         do {
             try sync.choose(preferences)
             choices = preferences
@@ -148,6 +222,7 @@ final class Model: ObservableObject {
 
     func resolve(restore: Bool) {
         guard let sync, !running, !busy else { return }
+        if store.expired { refresh(); return }
         running = true
         busy = true
         Task {
@@ -158,7 +233,7 @@ final class Model: ObservableObject {
                 error = nil
             } catch { report(error) }
             running = false
-            busy = quitting
+            busy = quitting || eraseRequested
             refresh()
         }
     }
@@ -174,29 +249,60 @@ final class Model: ObservableObject {
         } else { enqueue() }
     }
 
+    private var checkDue: Bool {
+        client.session != nil && !reconnect && !waiting && store.now() >= nextCheck
+    }
+
     func tick() {
-        if started && !running && !reconnect && !uncertain && (choices.active || sync?.state.needsRestore == true) {
+        if store.expired { refresh(); return }
+        guard !running, !connecting else { return }
+        if blocked && !store.deletionPending && !store.expired {
+            if store.now() >= nextLoad { loadConnection() }
+            return
+        }
+        if store.deletionPending || checkDue ||
+            (started && !reconnect && !uncertain && (choices.active || sync?.state.needsRestore == true)) {
             enqueue()
         }
     }
 
     private func enqueue() {
         queued = true
-        guard !running else { return }
+        guard !running, !connecting else { return }
         running = true
         Task {
             while queued {
                 queued = false
+                if eraseRequested || store.deletionPending || store.expired {
+                    let expired = store.expired
+                    clearLocalData(expired ? "Local Slack data expired and was deleted. Check your photo in Slack." :
+                        "Local Slack data deleted. Check your profile and remove any remaining access in Slack.")
+                    if !quitting { break }
+                }
                 if disconnecting || quitting {
                     await stop()
                     break
                 }
+                // Check even while idle, before first sync, and during photo recovery.
+                if checkDue {
+                    nextCheck = store.now().addingTimeInterval(300)
+                    do {
+                        try await client.verify()
+                        nextCheck = store.now().addingTimeInterval(6 * 3600)
+                        if !started { error = nil }
+                    } catch {
+                        report(error)
+                        continue
+                    }
+                }
+                if queued { continue }
                 guard started, let sync, !reconnect, !uncertain else { break }
                 let version = revision
                 do {
                     try await synchronize(sync, version: version)
                     if version == revision { error = nil }
                 } catch { report(error) }
+                guard self.sync === sync else { continue }
                 choices = sync.state.choices
                 uncertain = sync.state.backup?.pending == true && error != nil
                 if uncertain { present?() }
@@ -207,6 +313,14 @@ final class Model: ObservableObject {
     }
 
     private func report(_ issue: Error) {
+        if case SlackError.revoked = issue {
+            clearLocalData("Slack revoked access. Local data was removed. Check your profile in Slack.")
+            return
+        }
+        if case LocalStore.Failure.expired = issue {
+            clearLocalData("Local Slack data expired and was deleted. Check your photo in Slack.")
+            return
+        }
         if case SlackError.reconnect = issue { reconnect = true }
         error = issue is URLError ? "Can’t reach Slack or Apple Music. Check your internet connection." : issue.localizedDescription
     }
@@ -258,27 +372,18 @@ final class Model: ObservableObject {
                 }
                 if disconnecting {
                     try await client.disconnect()
-                    try StateFile.remove()
-                    self.sync = nil
-                    persisted = nil
-                    started = false
-                    workspace = nil
-                    reconnect = false
-                    song = nil
-                    choices = Preferences()
-                    error = nil
-                    cachedCover = nil
-                    cachedSong = nil
+                    clearLocalData("Disconnected. Your local Slack data was deleted.")
+                    success = !blocked
                 }
             }
         } catch {
             report(error)
-            success = false
+            success = sync == nil && !blocked
             if let sync {
                 choices = sync.state.choices
                 uncertain = sync.state.backup?.pending == true
             }
-            note = "Restore pending"
+            if sync != nil { note = "Restore pending" }
             present?()
         }
         let leaving = quitting

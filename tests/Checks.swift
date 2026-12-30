@@ -181,6 +181,8 @@ struct Checks {
         let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
         check(image.width == 640 && image.height == 640, "Slack photo encoding")
         try await checkPhotoOwnership(track, jpeg)
+        try await checkLocalStorage()
+        try await checkRetention()
     }
 
     @MainActor static func checkUpdates(_ info: JSON) {
