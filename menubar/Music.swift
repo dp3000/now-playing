@@ -57,6 +57,33 @@ enum Music {
                     album: info.atIndex(3)?.stringValue ?? "", stream: info.atIndex(4)?.booleanValue ?? false)
     }
 
+    // Pauses retain the play in progress. Some radio streams have no timeline.
+    static func playback() throws -> Playback? {
+        let info = try run("""
+        set currentState to player state
+        if currentState is stopped then return {}
+        set t to current track
+        set secondsPlayed to -1
+        set trackLength to 0
+        try
+            set secondsPlayed to player position as real
+        end try
+        try
+            set trackLength to duration of t as real
+        end try
+        return {name of t, artist of t, album of t, secondsPlayed, trackLength, currentState is playing}
+        """)
+        guard let info, info.numberOfItems == 6, let title = info.atIndex(1)?.stringValue,
+              !title.isEmpty else { return nil }
+        let position = info.atIndex(4)?.doubleValue ?? -1
+        let duration = info.atIndex(5)?.doubleValue ?? 0
+        return Playback(title: title, artist: info.atIndex(2)?.stringValue ?? "",
+                        album: info.atIndex(3)?.stringValue ?? "",
+                        position: position.isFinite && position >= 0 ? position : nil,
+                        duration: duration.isFinite && duration > 0 ? duration : nil,
+                        playing: info.atIndex(6)?.booleanValue ?? false)
+    }
+
     // A stream can expose the previous song's artwork through AppleScript.
     static func cover(_ song: Song) async throws -> Data? {
         if !song.stream, let raw = try run("""

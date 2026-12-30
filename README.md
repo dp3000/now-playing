@@ -2,7 +2,7 @@
 
 <img align="right" src="assets/Sorbet.png" width="96" alt="Five colorful audio bars">
 
-Share what’s playing in Apple Music on your Slack profile, right from the Mac menu bar. Set the song title as your status, use the album cover as your profile photo, or do both.
+Share what’s playing in Apple Music from the Mac menu bar. Make a daily listening recap for X, sync your song title or album cover to Slack, or use both features independently.
 
 [![Sponsor Now Playing on GitHub](assets/sponsor.svg)](https://github.com/sponsors/dp3000)
 
@@ -25,6 +25,24 @@ Upgrading from the Python version? [Remove the old background jobs](#upgrading-f
 Starting with 2.2, Now Playing checks for updates daily while running. It downloads updates in the background and normally installs them when you quit. If an update needs your attention, Sparkle may ask you to approve it or restart the app.
 
 Right-click the menu bar icon and choose **Check for Updates…** to check now. Turn off **Automatically Check for Updates** in the same menu to switch to manual checks.
+
+## Daily Recap
+
+Click the five bars in the menu bar, choose **Daily Recap**, then turn on **Track listens**. Allow Now Playing to read Music if macOS asks. You can also right-click the bars to open Daily Recap directly. No Slack connection or X developer account is needed.
+
+Now Playing counts music it observes in the Music app on this Mac while Now Playing is running. It starts when you opt in, without importing prior history or listening on other devices. A play qualifies after 30 seconds or half the track, whichever comes first. Paused time and long gaps between observations don’t count. Times are estimates, especially for streams, quick skips and seeks. Plays belong to the local date they started.
+
+**Preview Today** creates a snapshot after the first qualifying play. Click it again to update the snapshot. At 8 AM local time the app prepares the previous day’s recap. If your Mac was asleep or Now Playing was closed, it catches up on wake or launch from the recorded plays it still has. Days with no qualifying plays are skipped. Use the **…** menu in Daily Recap to enable **Notify when ready**.
+
+### Share one post on X
+
+Choose a date or click **Preview Today** to see one Sorbet card and its caption. **Open in X** fills the composer with the date, listening time, plays, artist count, top artists that fit, and a link to the [Now Playing website](https://now-playing-mac.vercel.app/). You can edit the text in X. The link is included even if you skip the graphic.
+
+- For text only, leave **Copy graphic when opening X** off. The clipboard stays untouched.
+- For an image, enable that option and press **⌘V** in the composer. You can also click **Copy graphic** independently or drag the card into X. Right-click the graphic to copy its description.
+- **Export…** saves the PNG, the caption in `Post.txt` and the full song list in `Tracks.txt`.
+
+Opening the composer sends the caption and website link to X in a browser URL, which can appear in browser history. The graphic stays local until you attach or share it. Check the account and the post in X before you publish.
 
 ## Connect to Slack
 
@@ -52,11 +70,13 @@ Before upgrading, check that any profile photos and banners have been restored. 
 
 ## Privacy
 
-When syncing is enabled, Now Playing uses macOS Automation to read the current track from Music on this Mac. It doesn’t capture audio or request recording permission.
+Daily Recap is off by default. When enabled it stores playback metadata and generates graphics locally in `~/Library/Application Support/io.github.dp3000.nowplaying/Recaps/`. The app keeps today and the previous seven local days, pruning older data while running or when reopened. Turning off **Track listens** stops recording. Choose **… → Clear Recap History** to remove recorded listens and drafts. This leaves your separate exports, clipboard contents, and anything you’ve already shared alone. Disconnecting Slack does not affect recaps.
+
+When Slack sync or Daily Recap is enabled, Now Playing uses macOS Automation to read the current track from Music on this Mac. It doesn’t capture audio or request recording permission.
 
 [Sparkle](https://sparkle-project.org/) contacts GitHub for the signed update feed and downloads, independently of Slack sync. Update checks don’t include your song, artwork or Slack credentials.
 
-For artwork missing from Music or potentially stale on streams, the app searches Apple’s iTunes catalog using the artist and album or song title. Matching images come from Apple’s image CDN. The app skips these lookups when artwork is off.
+For artwork missing from Music or potentially stale on streams, the app searches Apple’s iTunes catalog using the artist and album or song title. Matching images come from Apple’s image CDN. The app skips these lookups when artwork sync is off. Recaps use bundled Sorbet artwork.
 
 Slack receives the selected profile updates. People who can see your Slack profile may see your music. The app requests two user permissions, which Slack grants at the profile level.
 
@@ -67,7 +87,7 @@ Slack receives the selected profile updates. People who can see your Slack profi
 
 The Mac app talks directly to Slack and has no bot, analytics service or message, file or channel access. Slack and Apple apply their own retention policies to requests they receive.
 
-### Local Slack data in version 2.3
+### Local Slack data since version 2.3
 
 The app encrypts the entire contents of `~/Library/Application Support/io.github.dp3000.nowplaying/sync.json` with AES-256-GCM. This includes the account identifier, preferences, last synced status and any photo backup. The random key, Slack credentials and last verification time stay in macOS Keychain. Earlier versions used plaintext JSON. The first successful upgrade encrypts the file in place. Older versions cannot open the new format.
 
@@ -88,7 +108,7 @@ With Xcode command line tools on a Mac, run the following from the project root.
 ./build.sh
 ```
 
-The first run downloads a pinned Sparkle release from GitHub. [The setup script](build-tools/sparkle.sh) verifies its SHA-256 checksum before extraction. The checks build the update menu without starting the scheduler and simulate Slack responses. They never authorize an account or write to Slack.
+The first run downloads a pinned Sparkle release from GitHub. [The setup script](build-tools/sparkle.sh) verifies its SHA-256 checksum before extraction. The checks simulate playback, generate and export a recap, verify X composer links, build the update menu without starting the scheduler and simulate Slack responses. They never authorize an account or write to Slack.
 
 The build creates a universal Intel and Apple silicon bundle at `dist/Now Playing.app` and a ZIP at `dist/Now-Playing.zip`. The default build is ad hoc signed for local testing.
 

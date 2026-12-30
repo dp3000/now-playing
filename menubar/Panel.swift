@@ -2,6 +2,8 @@ import SwiftUI
 
 struct Panel: View {
     @ObservedObject var model: Model
+    @ObservedObject var recaps: RecapController
+    let showRecap: () -> Void
     @Environment(\.colorScheme) private var appearance
 
     private let accent = Color(hex: 0xb42551)
@@ -23,12 +25,23 @@ struct Panel: View {
             }
             Spacer(minLength: 10)
             actions
+            Divider().padding(.vertical, 12)
+            Button(action: showRecap) {
+                HStack(spacing: 9) {
+                    Image(systemName: "opticaldisc").foregroundStyle(appearance == .dark ? Color.pink : accent)
+                    Text("Daily Recap").fontWeight(.semibold)
+                    Spacer()
+                    Text(recapStatus).foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                }
+                .font(.system(size: 13)).contentShape(Rectangle())
+            }.buttonStyle(.plain)
         }
         .frame(width: 336)
         .padding(.horizontal, 30)
         .padding(.top, 34)
         .padding(.bottom, 23)
-        .frame(width: 396, height: 492)
+        .frame(width: 396, height: 548)
         .background {
             let dark = appearance == .dark
             (dark ? Color(hex: 0x211b25) : Color(hex: 0xfdfcff))
@@ -56,6 +69,13 @@ struct Panel: View {
         }
     }
 
+    private var recapStatus: String {
+        if recaps.failure != nil || recaps.musicError != nil || recaps.renderError != nil { return "Needs attention" }
+        if recaps.rendering { return "Preparing…" }
+        if let latest = recaps.drafts.first(where: { !$0.preview }) { return "Review " + latest.recap.shortDate }
+        return recaps.enabled ? "Tracking on" : "Set up"
+    }
+
     private var welcome: some View {
         VStack(spacing: 0) {
             let compact = model.error != nil || model.notice != nil
@@ -63,7 +83,7 @@ struct Panel: View {
                 .frame(height: compact ? 146 : 186)
             Text(model.reconnect ? "Reconnect Slack" : "Now Playing")
                 .font(.system(size: 31, weight: .bold, design: .rounded)).padding(.top, 6)
-            Text("Share your Apple Music song title and album artwork on your Slack profile.")
+            Text("Share Apple Music on Slack or create a daily listening recap on this Mac.")
                 .font(.system(size: 16)).lineSpacing(3).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center).frame(width: 300).fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 9)

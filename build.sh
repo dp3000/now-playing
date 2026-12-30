@@ -40,7 +40,7 @@ mkdir -p "$bundle/Contents/"{MacOS,Resources,Frameworks}
 lipo -create .build/NowPlaying-{arm64,x86_64} -output "$bundle/Contents/MacOS/NowPlaying"
 cp build-tools/Info.plist "$bundle/Contents/Info.plist"
 resources="$bundle/Contents/Resources"
-cp .build/AppIcon.icns LICENSE "$resources/"
+cp .build/AppIcon.icns assets/SorbetRecord.png LICENSE "$resources/"
 cp "$sparkle/LICENSE" "$resources/Sparkle-LICENSE"
 sips -Z 512 assets/Sorbet.png --out "$resources/Sorbet.png" >/dev/null
 sips -Z 20 assets/Sorbet.png --out "$resources/SorbetMenu.png" >/dev/null
