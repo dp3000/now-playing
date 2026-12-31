@@ -7,21 +7,53 @@ struct Song: Equatable {
     let artist: String
     let album: String
     let stream: Bool
+    var sourceID = Music.id
+    var statusEmoji = ":notes:"
 }
 
 @MainActor
-enum Music {
-    private static var running: Bool {
-        !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music").isEmpty
+enum Catalog {
+    static func cover(term: String, entity: String, config: URLSessionConfiguration = .ephemeral,
+                      match: ([JSON]) -> URL?) async throws -> Data? {
+        config.timeoutIntervalForResource = 12
+        let network = URLSession(configuration: config)
+        defer { network.finishTasksAndInvalidate() }
+        var query = URLComponents(string: "https://itunes.apple.com/search")!
+        query.queryItems = [.init(name: "term", value: term), .init(name: "entity", value: entity),
+                            .init(name: "limit", value: "8")]
+        if entity == "podcastEpisode" { query.queryItems?.append(.init(name: "media", value: "podcast")) }
+        let (data, _) = try await network.data(from: query.url!)
+        let reply = try JSONSerialization.jsonObject(with: data) as? JSON
+        guard let url = match(reply?["results"] as? [JSON] ?? []) else { return nil }
+        let (image, _) = try await network.data(from: url)
+        return Music.jpeg(image)
     }
 
-    private static func run(_ command: String) throws -> NSAppleEventDescriptor? {
-        guard running else { return nil }
+    nonisolated static func artworkURL(_ value: Any?) -> URL? {
+        guard let small = value as? String,
+              let url = URL(string: small.replacingOccurrences(of: "100x100bb", with: "600x600bb")),
+              url.scheme == "https", url.host?.hasSuffix(".mzstatic.com") == true else { return nil }
+        return url
+    }
+}
+
+// Commands and bundle IDs come from the adapter, never playback metadata.
+@MainActor
+struct ScriptPlayer {
+    let id: String
+    let name: String
+
+    static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")
+
+    func run(_ command: String) throws -> NSAppleEventDescriptor? {
+        guard !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty else { return nil }
         let script = """
-        if application "Music" is running then
-            tell application "Music"
-                \(command)
-            end tell
+        if application id "\(id)" is running then
+            with timeout of 3 seconds
+                tell application id "\(id)"
+                    \(command)
+                end tell
+            end timeout
         end if
         """
         var error: NSDictionary?
@@ -29,40 +61,34 @@ enum Music {
         if let error {
             let code = error[NSAppleScript.errorNumber] as? Int
             if code == -1743 {
-                throw Problem("Allow Now Playing to read Music in System Settings → Privacy & Security → Automation.")
+                throw Problem("Allow Now Playing to read \(name) in System Settings → Privacy & Security → Automation.")
             }
             if code == -600 || code == -1728 { return nil }
-            throw Problem("Couldn’t read Apple Music. Open Music and try playing a song.")
+            throw Problem("Couldn’t read \(name). Open the player and try again.")
         }
         return result
     }
 
-    static func playing() throws -> Song? {
-        let info = try run("""
-        if player state is not playing then return {}
-        set t to current track
-        set isStream to (class of t is URL track)
-        if not isStream then
-            try
-                get current playlist
-            on error
-                set isStream to true
-            end try
-        end if
-        return {name of t, artist of t, album of t, isStream}
-        """)
-        guard let info, info.numberOfItems == 4, let name = info.atIndex(1)?.stringValue,
-              !name.isEmpty else { return nil }
-        return Song(title: name, artist: info.atIndex(2)?.stringValue ?? "",
-                    album: info.atIndex(3)?.stringValue ?? "", stream: info.atIndex(4)?.booleanValue ?? false)
+    // Pauses retain a play in progress. Some radio streams have no timeline.
+    static func decode(_ info: NSAppleEventDescriptor?, durationScale: Double = 1) -> Playback? {
+        guard let info, info.numberOfItems == 7, let title = info.atIndex(1)?.stringValue,
+              !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let position = info.atIndex(4)?.doubleValue ?? -1
+        let duration = (info.atIndex(5)?.doubleValue ?? 0) * durationScale
+        return Playback(title: title, artist: info.atIndex(2)?.stringValue ?? "",
+                        album: info.atIndex(3)?.stringValue ?? "",
+                        position: position.isFinite && position >= 0 ? position : nil,
+                        duration: duration.isFinite && duration > 0 ? duration : nil,
+                        playing: info.atIndex(6)?.booleanValue ?? false,
+                        stream: info.atIndex(7)?.booleanValue)
     }
 
-    // Pauses retain the play in progress. Some radio streams have no timeline.
-    static func playback() throws -> Playback? {
+    func playback(streamCheck: String = "set isStream to false", durationScale: Double = 1) throws -> Playback? {
         let info = try run("""
         set currentState to player state
         if currentState is stopped then return {}
         set t to current track
+        \(streamCheck)
         set secondsPlayed to -1
         set trackLength to 0
         try
@@ -71,22 +97,37 @@ enum Music {
         try
             set trackLength to duration of t as real
         end try
-        return {name of t, artist of t, album of t, secondsPlayed, trackLength, currentState is playing}
+        return {name of t, artist of t, album of t, secondsPlayed, trackLength, currentState is playing, isStream}
         """)
-        guard let info, info.numberOfItems == 6, let title = info.atIndex(1)?.stringValue,
-              !title.isEmpty else { return nil }
-        let position = info.atIndex(4)?.doubleValue ?? -1
-        let duration = info.atIndex(5)?.doubleValue ?? 0
-        return Playback(title: title, artist: info.atIndex(2)?.stringValue ?? "",
-                        album: info.atIndex(3)?.stringValue ?? "",
-                        position: position.isFinite && position >= 0 ? position : nil,
-                        duration: duration.isFinite && duration > 0 ? duration : nil,
-                        playing: info.atIndex(6)?.booleanValue ?? false)
+        return Self.decode(info, durationScale: durationScale)
+    }
+}
+
+@MainActor
+enum Music {
+    nonisolated static let id = "com.apple.Music"
+    private static let player = ScriptPlayer(id: id, name: "Apple Music")
+    static let source = PlaybackSource(id: id, name: player.name, symbol: "music.note",
+                                       detail: "Music app · Automation",
+                                       notification: .init("com.apple.Music.playerInfo"),
+                                       settingsURL: ScriptPlayer.settingsURL, read: playback, cover: cover)
+
+    static func playback() throws -> Playback? {
+        try player.playback(streamCheck: """
+        set isStream to (class of t is URL track)
+        if not isStream then
+            try
+                get current playlist
+            on error
+                set isStream to true
+            end try
+        end if
+        """)
     }
 
     // A stream can expose the previous song's artwork through AppleScript.
     static func cover(_ song: Song) async throws -> Data? {
-        if !song.stream, let raw = try run("""
+        if !song.stream, let raw = try player.run("""
             try
                 return raw data of artwork 1 of current track
             on error
@@ -94,20 +135,11 @@ enum Music {
             end try
             """)?.data, let jpeg = jpeg(raw) { return jpeg }
         guard !song.artist.isEmpty else { return nil }
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForResource = 12
-        let network = URLSession(configuration: config)
-        defer { network.finishTasksAndInvalidate() }
         for (entity, name) in [("album", song.album), ("song", song.title)] where !name.isEmpty {
-            var query = URLComponents(string: "https://itunes.apple.com/search")!
-            query.queryItems = [.init(name: "term", value: "\(song.artist) \(name)"),
-                                .init(name: "entity", value: entity), .init(name: "limit", value: "8")]
-            let (data, _) = try await network.data(from: query.url!)
-            let reply = try JSONSerialization.jsonObject(with: data) as? JSON
-            let matches = reply?["results"] as? [JSON] ?? []
-            guard let url = artworkURL(in: matches, for: song, entity: entity) else { continue }
-            let (image, _) = try await network.data(from: url)
-            if let jpeg = jpeg(image) { return jpeg }
+            let image = try await Catalog.cover(term: "\(song.artist) \(name)", entity: entity) {
+                artworkURL(in: $0, for: song, entity: entity)
+            }
+            if let image { return image }
         }
         return nil
     }
@@ -121,10 +153,7 @@ enum Music {
                 && (song.album.isEmpty || same($0["collectionName"], song.album))
                 && (entity == "album" || same($0["trackName"], song.title))
         }
-        guard let small = match?["artworkUrl100"] as? String,
-              let url = URL(string: small.replacingOccurrences(of: "100x100bb", with: "600x600bb")),
-              url.scheme == "https", url.host?.hasSuffix(".mzstatic.com") == true else { return nil }
-        return url
+        return Catalog.artworkURL(match?["artworkUrl100"])
     }
 
     // Both images have already been normalized by jpeg(). Slack may resize and

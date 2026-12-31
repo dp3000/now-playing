@@ -74,11 +74,14 @@ final class Stub: URLProtocol {
 @main
 struct Checks {
     @MainActor static func main() async throws {
+        try await checkSources()
         try await checkRecaps()
+        try await checkSharing()
+        try checkPortableFixture()
         let plist = try Data(contentsOf: URL(fileURLWithPath: "build-tools/Info.plist"))
         let info = try PropertyListSerialization.propertyList(from: plist, format: nil) as! JSON
         check(info.keys.filter { $0.hasSuffix("UsageDescription") } == ["NSAppleEventsUsageDescription"],
-              "The only macOS permission declared is Automation for Music")
+              "Declare Automation for Music and Spotify")
         checkUpdates(info)
         let manifest = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: "slack-app-manifest.json"))) as! JSON
         let oauth = manifest["oauth_config"] as! JSON

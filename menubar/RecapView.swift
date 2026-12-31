@@ -10,11 +10,17 @@ struct RecapView: View {
     @ViewState private var confirmClear = false
     @Environment(\.colorScheme) private var scheme
 
+    @ViewState private var period: RecapPeriod = .sinceShare
+    @ViewState private var start = Calendar.current.startOfDay(for: Date())
+    @ViewState private var end = Calendar.current.startOfDay(for: Date())
+    @ObservedObject private var sources = PlaybackSources.shared
+
     private var status: String {
-        guard controller.enabled else { return "Local Apple Music history is off" }
+        guard controller.enabled else { return "Local listening history is off" }
+        if sources.enabled.isEmpty { return "Select a player in Sources to start tracking" }
         guard controller.todayCount > 0 else { return "Waiting for a listen on this Mac" }
         let unit = controller.todayCount == 1 ? "play" : "plays"
-        return "\(controller.todayCount) \(unit) today · Ready tomorrow at 8 AM"
+        return "\(controller.todayCount) \(unit) today · Daily draft at 8 AM"
     }
 
     var body: some View {
@@ -22,7 +28,7 @@ struct RecapView: View {
             HStack(spacing: 12) {
                 Sorbet(size: 46)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Daily Recap").font(.system(size: 23, weight: .bold, design: .rounded))
+                    Text("Listening Recap").font(.system(size: 23, weight: .bold, design: .rounded))
                     Text(status)
                         .font(.callout).foregroundStyle(.secondary)
                 }
@@ -44,47 +50,36 @@ struct RecapView: View {
                 HStack {
                     Text(message).fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Button("Retry") { controller.retry() }
+                    if controller.renderError == nil || controller.failure != nil {
+                        Button("Retry") { controller.retry() }
+                    } else {
+                        Button("Dismiss") { controller.dismissRenderError() }
+                    }
                 }.padding()
             }
-            if !controller.drafts.isEmpty || controller.todayCount > 0 || controller.rendering {
-                HStack {
-                    if !controller.drafts.isEmpty {
-                        Picker("Recap", selection: $controller.selection) {
-                            ForEach(controller.drafts) { draft in
-                                Text(draft.recap.date + (draft.preview ? " · Preview" : ""))
-                                    .tag(Optional(draft.id))
-                            }
-                        }.labelsHidden().fixedSize()
-                    }
-                    Spacer()
-                    if controller.rendering {
-                        ProgressView().controlSize(.small)
-                        Text("Drawing recap…").foregroundStyle(.secondary)
-                    } else if controller.todayCount > 0 {
-                        Button("Preview Today") { controller.previewToday() }
-                    }
-                }.padding(.horizontal, 22).padding(.vertical, 10)
-            }
+            controls
+            Divider()
             if let draft = controller.drafts.first(where: { $0.id == controller.selection }) {
-                SinglePostReview(draft: draft).id(draft.id).disabled(controller.rendering)
+                SinglePostReview(draft: draft, controller: controller).id(draft.id).disabled(controller.rendering)
             } else {
                 Spacer()
-                Image("SorbetRecord").resizable().scaledToFit().frame(width: 158, height: 158)
+                (NSImage(named: "SorbetRecord").map { Image(nsImage: $0) } ?? Image(systemName: "opticaldisc"))
+                    .resizable().scaledToFit().frame(width: 164, height: 164)
                     .shadow(color: Color.purple.opacity(0.15), radius: 12, y: 6)
-                Text(controller.enabled ? "Your day in music" : "Create a daily listening recap")
-                    .font(.system(size: 24, weight: .bold, design: .rounded)).padding(.top, 20)
+                Text(controller.todayCount > 0 ? "Ready to make your recap" :
+                     controller.enabled ? "Ready after your first listen" : "What’s been on repeat?")
+                    .font(.system(size: 24, weight: .bold, design: .rounded)).padding(.top, 15)
                 Text(controller.enabled
-                     ? "Listen in Music on this Mac. A song counts after 30 seconds or half its length, whichever comes first."
-                     : "Turn on Track listens to save the songs you play on this Mac. You can review and share your recap, with or without Slack.")
-                    .font(.body).multilineTextAlignment(.center).foregroundStyle(.secondary)
-                    .frame(maxWidth: 375).fixedSize(horizontal: false, vertical: true).padding(.top, 9)
+                     ? "A play counts after 30 seconds or half its length. Choose a period and click Generate to make your card."
+                     : "Turn on Track listens to make a recap from your selected players. Review your card and edit the caption before you share it.")
+                    .multilineTextAlignment(.center).foregroundStyle(.secondary)
+                    .frame(maxWidth: 395).fixedSize(horizontal: false, vertical: true).padding(.top, 9)
                 Spacer()
-                Text("Now Playing keeps today and seven previous days on this Mac. Nothing posts automatically.")
-                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(20)
             }
+            Text("History stays on this Mac for today and the previous seven days. Nothing posts automatically.")
+                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(12)
         }
-        .frame(minWidth: 540, minHeight: 520)
+        .frame(minWidth: 772, minHeight: 570)
         .background(scheme == .dark ? Color(hex: 0x211b25) : Color(hex: 0xf8f6ff))
         .tint(scheme == .dark ? .pink : Color(hex: 0xb42551))
         .alert("Clear recap history?", isPresented: $confirmClear) {
@@ -98,6 +93,44 @@ struct RecapView: View {
         } message: {
             Text("Allow notifications for Now Playing in System Settings, then enable Notify when ready again.")
         }
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Picker("Period", selection: $period) {
+                    ForEach(RecapPeriod.allCases) { Text($0.rawValue).tag($0) }
+                }.fixedSize()
+                Button("Generate") { controller.preview(period, start: start, end: end) }
+                    .disabled(controller.rendering || controller.failure != nil || (period == .custom && start > end))
+                if controller.rendering { ProgressView().controlSize(.small) }
+                Spacer()
+                if !controller.drafts.isEmpty {
+                    Picker("Review", selection: $controller.selection) {
+                        if controller.selection == nil {
+                            Text("Choose draft").tag(URL?.none)
+                        }
+                        ForEach(controller.drafts) { draft in
+                            Text(draft.recap.shortDate + (draft.preview ? " · Snapshot" : " · Daily"))
+                                .tag(Optional(draft.id))
+                        }
+                    }.fixedSize()
+                }
+            }
+            if period == .custom {
+                let today = Calendar.current.startOfDay(for: Date())
+                let oldest = Calendar.current.date(byAdding: .day, value: -7, to: today)!
+                HStack {
+                    DatePicker("From", selection: $start, in: oldest...today, displayedComponents: .date)
+                    DatePicker("Through", selection: $end, in: oldest...today, displayedComponents: .date)
+                    if start > end { Text("Choose an earlier start date.").foregroundStyle(.secondary) }
+                }.fixedSize()
+            } else if period == .sinceShare {
+                Text(controller.lastShare.map { "New plays after " + $0.formatted(date: .abbreviated, time: .shortened) }
+                     ?? "Includes all saved plays until you mark a recap as shared.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }.padding(.horizontal, 22).padding(.vertical, 12)
     }
 
     private func setReminder(_ value: Bool) {

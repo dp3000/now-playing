@@ -113,7 +113,7 @@ func checkRecaps() async throws {
         check(intent.scheme == "https" && intent.host == "x.com" && intent.path == "/intent/tweet"
               && intent.queryItems == [URLQueryItem(name: "text", value: sample.shareText)]
               && !intent.percentEncodedQuery!.contains("+") && sample.shareText.contains("2m · 1 play · 1 artist")
-              && sample.shareText.hasSuffix("https://now-playing-mac.vercel.app/")
+              && sample.shareText.hasSuffix("https://getnowplaying.vercel.app/")
               && sample.shareText.dropLast(Recap.websiteURL.count).unicodeScalars.reduce(23, { $0 + ($1.isASCII ? 1 : 2) }) <= 280
               && !sample.shareText.contains("@not-a-tag"), "X prefill safely encodes \(artist.prefix(12))")
         if artist.contains("+") { check(sample.shareText.contains(artist), "Preserve punctuation in artist names") }
