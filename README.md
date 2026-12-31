@@ -123,7 +123,7 @@ With Xcode command line tools on a Mac, run the following from the project root.
 
 The first run downloads a pinned Sparkle release from GitHub. [The setup script](build-tools/sparkle.sh) verifies its SHA-256 checksum before extraction. The checks simulate playback, generate and export a recap, verify X composer links, build the update menu without starting the scheduler and simulate Slack responses. They never authorize an account or write to Slack.
 
-The build creates a universal Intel and Apple silicon bundle at `dist/Now Playing.app`, a first-install image at `dist/Now-Playing.dmg` and a Sparkle ZIP at `dist/Now-Playing.zip`. The default build is ad hoc signed for local testing.
+Packaging uses Python 3.9+ and installs pinned Finder layout tools in a disposable virtual environment. They are absent from the shipped app. The build creates a universal Intel and Apple silicon bundle at `dist/Now Playing.app`, a first-install image at `dist/Now-Playing.dmg` and a Sparkle ZIP at `dist/Now-Playing.zip`. The default build is ad hoc signed for local testing.
 
 ### Contributing
 

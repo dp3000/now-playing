@@ -11,6 +11,8 @@ installed="$testdir/Applications/Now Playing.app"
 hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mountpoint" dist/Now-Playing.dmg
 trap 'hdiutil detach "$mountpoint"' EXIT
 [[ $(readlink "$mountpoint/Applications") == /Applications ]]
+test -s "$mountpoint/.DS_Store"
+test -s "$mountpoint/.background.tiff"
 ditto "$mountpoint/Now Playing.app" "$installed"
 check_launch() {
     local app="$1"

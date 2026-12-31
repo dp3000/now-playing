@@ -68,8 +68,14 @@ impl Monitor {
         };
         let elapsed = now.saturating_sub(at);
         if elapsed > 15 || now < at || old.track.player != next.track.player {
-            self.seconds = 0;
-            self.qualified = false;
+            // A delayed poll earns no time. Keep an already counted play unless
+            // the identity changed or the player visibly restarted near zero.
+            let restarted = matches!((old.position, next.position),
+                (Some(a), Some(b)) if a > b.saturating_add(1) && b <= 2);
+            if !self.qualified || old.track != next.track || restarted {
+                self.seconds = 0;
+                self.qualified = false;
+            }
             return false;
         }
         let remaining = old
@@ -249,6 +255,31 @@ mod tests {
         assert_eq!(h.plays.len(), 1);
         assert_eq!(h.plays[0].seconds, 40);
         assert_eq!(h.plays[0].track.player, "Other");
+    }
+
+    #[test]
+    fn delayed_poll_keeps_a_qualified_play_without_recrediting_the_gap() {
+        let (mut m, mut h) = (Monitor::default(), History::default());
+        let mut song = track("First");
+        song.duration = Some(3600);
+        for t in [0, 10, 20, 30] {
+            m.observe(t, Some(song.clone()), &mut h);
+        }
+        let recap = h.recap(30, 0).unwrap();
+        h.mark_shared(&recap);
+        for t in [300, 310, 320, 330] {
+            song.position = Some(t);
+            m.observe(t, Some(song.clone()), &mut h);
+        }
+        assert_eq!(h.plays.len(), 1);
+        assert_eq!(h.plays[0].seconds, 60);
+        assert!(h.recap(330, 0).is_none());
+        for t in [600, 610, 620, 630] {
+            song.position = Some(t - 600);
+            m.observe(t, Some(song.clone()), &mut h);
+        }
+        assert_eq!(h.plays.len(), 2);
+        assert_eq!(h.recap(630, 0).unwrap().plays, 1);
     }
 
     #[test]
