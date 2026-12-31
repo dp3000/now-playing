@@ -75,6 +75,7 @@ final class Stub: URLProtocol {
 struct Checks {
     @MainActor static func main() async throws {
         try await checkRecaps()
+        try checkLocalAI()
         let plist = try Data(contentsOf: URL(fileURLWithPath: "build-tools/Info.plist"))
         let info = try PropertyListSerialization.propertyList(from: plist, format: nil) as! JSON
         check(info.keys.filter { $0.hasSuffix("UsageDescription") } == ["NSAppleEventsUsageDescription"],
