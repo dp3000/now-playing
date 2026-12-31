@@ -58,7 +58,9 @@ function Test-Window {
             Start-Sleep -Milliseconds 300
             $window.Refresh()
             if ($window.HasExited) { throw "Early app exit: $($window.ExitCode)" }
-            if ($window.MainWindowHandle -ne 0 -and $window.Responding -and
+            # A Win32 window can accept messages before the title is set.
+            # Wait for every readiness check in the same refresh cycle.
+            if ($window.MainWindowHandle -ne 0 -and $window.MainWindowTitle -like "*Now Playing*" -and $window.Responding -and
                 (Get-Content $history -Raw | ConvertFrom-Json).plays.Count -eq 1) { break }
         }
         $saved = Get-Content $history -Raw | ConvertFrom-Json
@@ -66,7 +68,7 @@ function Test-Window {
             throw "First render did not prune the expired fixture"
         }
         if ($window.MainWindowTitle -notlike "*Now Playing*" -or !$window.Responding) {
-            throw "No responsive Now Playing window"
+            throw "Window not ready after 30s. Handle=$($window.MainWindowHandle), title='$($window.MainWindowTitle)', responding=$($window.Responding)"
         }
         if (!$window.CloseMainWindow() -or !$window.WaitForExit(15000) -or $window.ExitCode -ne 0) {
             throw "Now Playing did not exit cleanly on window close"
