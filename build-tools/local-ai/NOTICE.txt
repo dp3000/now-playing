@@ -1,0 +1,11 @@
+Experimental Now Playing local text generation prototype
+
+Model: HuggingFaceTB/SmolLM2-135M-Instruct, Apache-2.0.
+https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct
+Quantized to Q4_0 GGUF by bartowski:
+https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/tree/c6f2d396a5faa22c9722908d47e8da81a5d8cebc
+Model weights are not modified further by Now Playing.
+
+Inference: llama.cpp, MIT license.
+https://github.com/ggml-org/llama.cpp/tree/bc091a4dc585af25c438c8473285a8cfec5c7695
+See the accompanying SmolLM2-LICENSE and llama.cpp-LICENSE.

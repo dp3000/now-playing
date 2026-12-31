@@ -10,6 +10,14 @@ if [[ -n "${NOTARY_PROFILE:-}" && $identity == - ]]; then
   echo 'Set SIGN_IDENTITY to a Developer ID Application identity before notarizing.' >&2
   exit 1
 fi
+localAI=""
+if [[ "${LOCAL_AI:-0}" == 1 ]]; then
+  if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+    echo 'Experimental local AI builds are not enabled for release/notarization.' >&2
+    exit 1
+  fi
+  localAI=$(./build-tools/local-ai.sh)
+fi
 sparkle=$(./build-tools/sparkle.sh)
 if [[ -n "${NOTARY_PROFILE:-}" ]]; then
   account=$(plutil -extract CFBundleIdentifier raw build-tools/Info.plist)
@@ -42,6 +50,11 @@ cp build-tools/Info.plist "$bundle/Contents/Info.plist"
 resources="$bundle/Contents/Resources"
 cp .build/AppIcon.icns assets/SorbetRecord.png LICENSE "$resources/"
 cp "$sparkle/LICENSE" "$resources/Sparkle-LICENSE"
+if [[ -n "$localAI" ]]; then
+  cp "$localAI/build/now-playing-infer" "$bundle/Contents/MacOS/"
+  cp "$localAI/SmolLM2-135M-Instruct-Q4_0.gguf" "$localAI/"{SmolLM2-LICENSE,llama.cpp-LICENSE} "$resources/"
+  cp build-tools/local-ai/NOTICE.txt "$resources/LocalAI-NOTICE.txt"
+fi
 sips -Z 512 assets/Sorbet.png --out "$resources/Sorbet.png" >/dev/null
 sips -Z 20 assets/Sorbet.png --out "$resources/SorbetMenu.png" >/dev/null
 sips -Z 40 assets/Sorbet.png --out "$resources/SorbetMenu@2x.png" >/dev/null
@@ -54,6 +67,9 @@ if [[ $identity != - ]]; then flags+=(--options runtime --timestamp); fi
 for component in "$framework"/Versions/B/{Autoupdate,Updater.app} "$framework"; do
   codesign "${flags[@]}" "$component"
 done
+if [[ -n "$localAI" ]]; then
+  codesign "${flags[@]}" "$bundle/Contents/MacOS/now-playing-infer"
+fi
 codesign "${flags[@]}" --entitlements build-tools/Entitlements.plist "$bundle"
 codesign --verify --deep --strict --all-architectures --verbose=2 "$bundle"
 if [[ -n "${NOTARY_PROFILE:-}" ]]; then

@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(NowPlayingLocalAI LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_subdirectory("${LLAMA_SOURCE}" llama EXCLUDE_FROM_ALL)
+add_executable(now-playing-infer infer.cpp)
+target_link_libraries(now-playing-infer PRIVATE llama)

@@ -127,6 +127,55 @@ The release build signs the app and its helpers, notarizes the app and staples t
 
 The [stable feed](https://github.com/dp3000/now-playing/releases/latest/download/appcast.xml) points to the ZIP under its versioned tag. Verify both public downloads against the local files and check the downloaded app on a clean Mac.
 
+## Experimental bundled local AI (Apple silicon only)
+
+The normal build is unchanged. To try the opt-in prototype on an Apple silicon Mac
+with Xcode Command Line Tools and CMake:
+
+```sh
+brew install cmake  # if not already installed
+LOCAL_AI=1 ./build.sh
+./test.sh
+open "dist/Now Playing.app"
+```
+
+This builds a CPU-only llama.cpp helper from the pinned revision and downloads
+SmolLM2-135M-Instruct Q4_0 (about 92 MB of weights), verifies the published
+SHA-256, and copies both into the signed local app bundle. The cached weights
+and runtime source stay in the gitignored `.build/local-ai/` folder. No Ollama,
+server, account, or runtime download is needed. Normal builds and Intel Macs
+retain the original recap; the prototype build is blocked from notarized releases.
+
+In Daily Recap, select a preview or archived recap and use **Summarize tracks**
+or **Draft tweet**. Both operate on the most-played track titles and artists
+(up to four) and the observed play counts and listening time. They don't analyze
+audio, lyrics, or look up music trivia. Review the result, then **Copy draft**.
+Nothing is posted automatically; the existing deterministic caption, X composer,
+export, archive, and Slack sync are unchanged. Generated suggestions are not saved
+to history. Closing the view or clicking Cancel cancels generation; a request
+times out after 30 seconds. The small model may hallucinate or fail to follow
+instructions. Treat generated text as an experimental suggestion.
+
+### Prototype validation
+
+1. Run `./test.sh` (the subprocess tests use a fake helper, not a model).
+   Then run `bash build-tools/local-ai/smoke.sh` to generate two real drafts
+   from synthetic metadata and print elapsed time and peak memory.
+2. With the experimental bundle, disconnect networking, preview a recap, and
+   generate both suggestions. Check latency, accuracy, and variety; copy a
+   tweet and inspect it before sharing.
+3. Try single-track, repeated-track, mixed-artist, Unicode, long or unusual
+   titles, and multiple-day recaps. Try Cancel and switching drafts while
+   generating. Check the original X composer and export still work.
+4. Record bundle size, peak helper memory and elapsed generation on an M1:
+   use Activity Monitor or `/usr/bin/time -l` with the bundled helper and a
+   ChatML prompt on stdin. Compare against the existing non-AI caption.
+   Adopt a larger model only if the 135M model fails the quality threshold.
+   A suggested threshold: 16 of 20 posts are worth editing/sharing, all facts
+   are supported by the metadata and none contain unexpected links or mentions.
+
+This is a local build spike, not a production feature or a measured quality claim.
+
 ## Slack configuration for maintainers
 
 The Mac app starts sign-in when someone clicks **Connect to Slack**. No developer account or manual token setup is needed. [Now Playing in the Slack developer dashboard](https://api.slack.com/apps/A0D0T7M057T) uses [unlisted distribution](https://docs.slack.dev/app-management/distribution/). Some workspaces require admin approval or a Marketplace listing.

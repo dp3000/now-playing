@@ -21,6 +21,7 @@ struct SinglePostReview: View {
                     }.controlSize(.small)
                     Text(verbatim: recap.shareText).textSelection(.enabled)
                         .font(.system(size: 14)).fixedSize(horizontal: false, vertical: true)
+                    LocalAIView(recap: recap)
                     if let image = NSImage(contentsOf: graphic) {
                         Image(nsImage: image).resizable().scaledToFit()
                             .frame(maxWidth: .infinity, maxHeight: 330)
