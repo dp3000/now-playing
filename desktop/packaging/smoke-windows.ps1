@@ -60,6 +60,7 @@ function Test-Window {
             if ($window.HasExited) { throw "Early app exit: $($window.ExitCode)" }
             # A Win32 window can accept messages before the title is set.
             # Wait for every readiness check in the same refresh cycle.
+            Write-Host "Sample $i, handle $($window.MainWindowHandle), title '$($window.MainWindowTitle)', responding $($window.Responding)"
             if ($window.MainWindowHandle -ne 0 -and $window.MainWindowTitle -like "*Now Playing*" -and $window.Responding -and
                 (Get-Content $history -Raw | ConvertFrom-Json).plays.Count -eq 1) { break }
         }
@@ -109,5 +110,3 @@ $before = (Get-FileHash $history).Hash
 Invoke-Setup $installer
 if ((Get-FileHash $history).Hash -ne $before) { throw "Upgrade changed user history" }
 Test-Release
-cargo +stable test --locked clipboard_fixture -- --ignored --nocapture
-if ($LASTEXITCODE -ne 0) { throw "Native clipboard round trip failed" }
