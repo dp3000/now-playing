@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Now Playing
+Comment=Create a recap of your listening
+Exec=now-playing
+Icon=now-playing
+Categories=AudioVideo;Audio;
+Terminal=false
