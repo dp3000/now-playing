@@ -74,14 +74,17 @@ jobs:
       - name: Exercise Debian install, launch, upgrade and removal
         if: runner.os == 'Linux'
         run: dbus-run-session -- xvfb-run -a ./packaging/smoke-linux.sh
-      - name: Prepare Windows software renderer directory
-        if: runner.os == 'Windows'
-        run: New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/now-playing-mesa"
       - name: Set up software OpenGL for the Windows virtual display
         if: runner.os == 'Windows'
-        uses: f3d-app/install-mesa-windows-action@1824e370ed7fb1795f5bc88fd1f6c81eb15d92bc # v1
-        with:
-          path: ${{ runner.temp }}/now-playing-mesa
+        shell: pwsh
+        run: |
+          $file = "$env:RUNNER_TEMP/mesa.7z"
+          Invoke-WebRequest -Uri 'https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z' -OutFile $file
+          if ((Get-FileHash $file).Hash -ne '13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c') {
+            throw "Unexpected Mesa archive checksum"
+          }
+          7z e $file "-o$env:RUNNER_TEMP/now-playing-mesa" 'x64\*.dll'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise Windows install, launch, upgrade and removal
         if: runner.os == 'Windows'
         run: pwsh -NoProfile -File ./packaging/smoke-windows.ps1 -MesaDir "$env:RUNNER_TEMP/now-playing-mesa"
