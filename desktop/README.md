@@ -68,7 +68,10 @@ Both output to `desktop/dist/`. Before distribution, validate fresh install, upg
 
 ### Native smoke checks
 
-Run these checks only on clean, disposable CI runners. They install and remove the package, launch its actual UI twice, check pruning of synthetic listening history, verify the app responds to a close request and confirm uninstall preserves history. The upgrade fixture uses the current binary with earlier package metadata because this is the first release on these platforms.
+Both smoke scripts require a clean GitHub-hosted runner. They install and remove the package, launch its actual UI twice, check pruning of synthetic listening history, verify the app responds to a close request and confirm uninstall preserves history. The upgrade fixture uses the current binary with earlier package metadata because this is the first release on these platforms. The scripts generate and edit a synthetic caption, write the result of the copy action to the OS clipboard, then verify it in another process. No sign-in or social sites are involved.
 
 - Ubuntu needs `xvfb`, `xauth`, `xdotool`, `dbus-x11`, `libgl1-mesa-dri` and `libglx-mesa0`. Run `dbus-run-session -- xvfb-run -a ./packaging/smoke-linux.sh` after packaging.
 - Windows uses NSIS to build the earlier-version fixture. Run `pwsh -NoProfile -File ./packaging/smoke-windows.ps1` after packaging. On a hosted runner without a modern OpenGL driver, provide `-MesaDir` with a directory of trusted x64 Mesa software-rendering DLLs. These temporary DLLs stay outside the release installer.
+- On an idle Windows hosted runner, run `cargo test --locked smtc_fixture -- --ignored --nocapture` to publish synthetic play and pause states to Windows media controls. The fixture sets no audio source and acts only on its own player. It needs Media Foundation and a working Windows media session broker. A missing broker leaves this integration unverified.
+
+The regular test suite renders a recap at 100%, 125% and 200% display scaling, including the minimum window size. This checks the UI drawing commands and image dimensions. It does not test hardware monitors or vendor graphics drivers.

@@ -1,6 +1,9 @@
 # Run in the same disposable Windows runner as the NSIS packaging step.
 param([string]$MesaDir)
 $ErrorActionPreference = "Stop"
+if ($env:GITHUB_ACTIONS -ne "true" -or $env:RUNNER_ENVIRONMENT -ne "github-hosted") {
+    throw "Run the installer and clipboard checks only on a disposable hosted runner."
+}
 Set-Location (Join-Path $PSScriptRoot "..")
 $installer = (Resolve-Path "dist/Now-Playing-Windows-x64.exe").Path
 $base = Join-Path $env:LOCALAPPDATA "Programs\Now Playing"
@@ -104,3 +107,5 @@ $before = (Get-FileHash $history).Hash
 Invoke-Setup $installer
 if ((Get-FileHash $history).Hash -ne $before) { throw "Upgrade changed user history" }
 Test-Release
+cargo +stable test --locked clipboard_fixture -- --ignored --nocapture
+if ($LASTEXITCODE -ne 0) { throw "Native clipboard round trip failed" }

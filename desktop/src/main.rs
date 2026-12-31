@@ -39,6 +39,10 @@ struct Draft {
 }
 
 impl Draft {
+    fn copy_caption(&self, ctx: &egui::Context) {
+        ctx.copy_text(self.recap.caption.clone());
+    }
+
     fn new(ctx: &egui::Context, recap: Recap) -> Self {
         let card = card::render(&recap);
         let preview = image::imageops::thumbnail(&card, 420, 420);
@@ -278,7 +282,7 @@ impl App {
                     );
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Copy text").clicked() {
-                            ui.ctx().copy_text(draft.recap.caption.clone());
+                            draft.copy_caption(ui.ctx());
                         }
                         if ui.button("Save PNG").clicked() {
                             self.notice = draft
@@ -303,7 +307,7 @@ impl App {
             let mut marked = false;
             ui.horizontal_wrapped(|ui| {
                 if ui.button(format!("Copy text & open {name}")).clicked() {
-                    ui.ctx().copy_text(draft.recap.caption.clone());
+                    draft.copy_caption(ui.ctx());
                     self.notice = if webbrowser::open(url).is_err() {
                         "Can't open the browser. Paste your caption manually.".into()
                     } else {
@@ -440,11 +444,9 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
 
-    #[test]
-    fn preview_renders_offline_without_monitoring() {
+    fn fixture(ctx: &egui::Context) -> (tempfile::TempDir, App) {
         let dir = tempfile::tempdir().unwrap();
         let mut app = App::new(Store::open(dir.path().to_owned()));
-        let ctx = egui::Context::default();
         let mut history = Monitor::default();
         for t in [1, 11, 21, 31] {
             history.observe(
@@ -462,10 +464,36 @@ mod tests {
                 &mut app.history,
             );
         }
-        app.draft = Some(Draft::new(&ctx, app.history.recap(31, 0).unwrap()));
-        let mut output = ctx.run_ui(Default::default(), |ui| app.controls(ui));
-        output.textures_delta.clear();
-        assert!(!output.shapes.is_empty());
+        app.draft = Some(Draft::new(ctx, app.history.recap(31, 0).unwrap()));
+        (dir, app)
+    }
+
+    #[test]
+    fn preview_renders_across_display_scales_without_monitoring() {
+        let ctx = egui::Context::default();
+        let (_dir, mut app) = fixture(&ctx);
+        for (width, height, scale) in [(600., 830., 1.), (500., 420., 1.25), (600., 830., 2.)] {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, height),
+                )),
+                ..Default::default()
+            };
+            let viewport = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+            viewport.native_pixels_per_point = Some(scale);
+            let mut output = ctx.run_ui(input, |ui| app.controls(ui));
+            output.textures_delta.clear();
+            assert_eq!(output.pixels_per_point, scale);
+            let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+            assert!(!primitives.is_empty());
+            if height >= 830. {
+                let texture = app.draft.as_ref().unwrap().texture.id();
+                assert!(primitives.iter().any(|p| {
+                    matches!(&p.primitive, egui::epaint::Primitive::Mesh(m) if m.texture_id == texture)
+                }));
+            }
+        }
         assert_eq!(app.draft.as_ref().unwrap().card.dimensions(), (1080, 1080));
         assert!(!app.tracking && app.pending.is_none());
 
@@ -478,4 +506,56 @@ mod tests {
         let reloaded = app.store.unwrap().load().unwrap();
         assert!(reloaded.recap(31, 0).is_none());
     }
+
+    #[test]
+    #[ignore = "Touches the OS clipboard on a disposable hosted runner only"]
+    fn clipboard_fixture() {
+        assert_hosted_runner();
+        let mut clipboard = arboard::Clipboard::new().unwrap();
+        const EXPECTED: &str = "NOW_PLAYING_TEST_CAPTION";
+        if let Ok(expected) = std::env::var(EXPECTED) {
+            let received = clipboard.get_text().unwrap().replace("\r\n", "\n");
+            assert_eq!(received, expected);
+            return;
+        }
+
+        let ctx = egui::Context::default();
+        let (_dir, mut app) = fixture(&ctx);
+        let draft = app.draft.as_mut().unwrap();
+        draft.recap.caption.push_str("\nEdited — café");
+        let mut output = ctx.run_ui(Default::default(), |ui| draft.copy_caption(ui.ctx()));
+        output.textures_delta.clear();
+        let caption = output
+            .platform_output
+            .commands
+            .into_iter()
+            .find_map(|command| match command {
+                egui::OutputCommand::CopyText(caption) => Some(caption),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            caption,
+            "Listening recap · 30s\n1 play by 1 artist\nTop artist — Artist\nEdited — café"
+        );
+        // Keep the X11 owner alive and read in a separate process on both OSes.
+        clipboard.set_text(caption.clone()).unwrap();
+        #[cfg(windows)]
+        drop(clipboard);
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "tests::clipboard_fixture"])
+            .env(EXPECTED, caption)
+            .status()
+            .unwrap();
+        assert!(result.success());
+    }
+}
+
+#[cfg(test)]
+fn assert_hosted_runner() {
+    assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+    assert_eq!(
+        std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+        Ok("github-hosted")
+    );
 }

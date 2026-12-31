@@ -303,3 +303,73 @@ mod mpris_tests {
         assert_eq!(s.position, Some(20));
     }
 }
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "Requires an idle, disposable Windows hosted runner with Media Foundation"]
+fn smtc_fixture() -> Result<(), Box<dyn std::error::Error>> {
+    use windows::{
+        Media::{
+            Control::GlobalSystemMediaTransportControlsSessionManager as Manager,
+            MediaPlaybackStatus, MediaPlaybackType, Playback::MediaPlayer,
+        },
+        Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
+        core::HSTRING,
+    };
+
+    crate::assert_hosted_runner();
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { RoUninitialize() }
+        }
+    }
+    unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
+    let _apartment = Apartment;
+    let manager = Manager::RequestAsync()?.join()?;
+    if manager.GetSessions()?.Size()? != 0 {
+        return Err("Fixture requires an isolated Windows media broker.".into());
+    }
+
+    // Advertise synthetic playback through WinRT. No media source, sound or player commands.
+    let player = MediaPlayer::new()?;
+    player.SetIsMuted(true)?;
+    player.CommandManager()?.SetIsEnabled(false)?;
+    let controls = player.SystemMediaTransportControls()?;
+    controls.SetIsEnabled(true)?;
+    controls.SetIsPlayEnabled(true)?;
+    controls.SetIsPauseEnabled(true)?;
+    let display = controls.DisplayUpdater()?;
+    display.SetType(MediaPlaybackType::Music)?;
+    let music = display.MusicProperties()?;
+    music.SetTitle(&HSTRING::from("Now Playing SMTC fixture"))?;
+    music.SetArtist(&HSTRING::from("Test Artist"))?;
+    display.Update()?;
+
+    for (status, playing) in [
+        (MediaPlaybackStatus::Playing, true),
+        (MediaPlaybackStatus::Paused, false),
+    ] {
+        controls.SetPlaybackStatus(status)?;
+        let mut found = false;
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            if let Some(sample) = poll(Source::Any)?
+                && sample.track.title == "Now Playing SMTC fixture"
+                && sample.track.artist == "Test Artist"
+                && sample.playing == playing
+            {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err("Windows did not expose the requested synthetic media state.".into());
+        }
+        assert!(poll(Source::Spotify)?.is_none());
+    }
+    controls.SetPlaybackStatus(MediaPlaybackStatus::Stopped)?;
+    controls.SetIsEnabled(false)?;
+    player.Close()?;
+    Ok(())
+}

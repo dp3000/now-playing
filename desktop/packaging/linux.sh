@@ -19,7 +19,7 @@ Priority: optional
 Architecture: amd64
 Maintainer: Now Playing contributors <dp3000@users.noreply.github.com>
 Homepage: https://github.com/dp3000/now-playing
-Depends: libc6 (>= 2.35), libgcc-s1, libgl1, libegl1, libxkbcommon0, libx11-6, libxi6, libxcursor1, libxrandr2, libwayland-client0, xdg-utils
+Depends: libc6 (>= 2.35), libgcc-s1, libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libxi6, libxcursor1, libxrandr2, libwayland-client0, xdg-utils
 Description: Local listening recaps for MPRIS players
  Track plays while the window is open and create shareable captions and images.
 CONTROL

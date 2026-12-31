@@ -94,3 +94,7 @@ jobs:
           retention-days: 7
           path: desktop/dist/Now-Playing-*
           if-no-files-found: error
+      - name: Read playing and paused metadata through the Windows media broker
+        if: runner.os == 'Windows'
+        timeout-minutes: 2
+        run: cargo +stable test --locked smtc_fixture -- --ignored --nocapture

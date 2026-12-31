@@ -1672,6 +1672,7 @@ name = "now-playing"
 version = "2.5.0"
 dependencies = [
  "ab_glyph",
+ "arboard",
  "dirs",
  "eframe",
  "epaint_default_fonts",

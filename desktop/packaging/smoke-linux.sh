@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Run on a disposable hosted Ubuntu runner inside xvfb-run and dbus-run-session.
 set -euo pipefail
+if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted ]]; then
+    echo 'Run the installer and clipboard checks only on a disposable hosted runner.' >&2
+    exit 1
+fi
 cd "$(dirname "$0")/.."
 package="$PWD/dist/Now-Playing-Linux-amd64.deb"
 version=$(dpkg-deb -f "$package" Version)
@@ -69,3 +73,4 @@ sudo dpkg -i "$stage/prior.deb"
 sudo dpkg -i "$package"
 grep -q recent "$state/history.json"
 check_release
+cargo +stable test --locked clipboard_fixture -- --ignored --nocapture
