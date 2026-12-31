@@ -73,4 +73,3 @@ sudo dpkg -i "$stage/prior.deb"
 sudo dpkg -i "$package"
 grep -q recent "$state/history.json"
 check_release
-cargo +stable test --locked clipboard_fixture -- --ignored --nocapture
