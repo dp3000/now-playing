@@ -12,14 +12,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var recapWindow: NSWindow?
     private let updates = Updates()
     private var item: NSStatusItem!
-    private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 396, height: 548),
+    private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 432, height: 575),
                                   styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                                   backing: .buffered, defer: false)
     private var timer: Timer?
     private var iconUpdates: AnyCancellable?
     private var terminating = false
 
+    // Opening an app from a read-only image or Downloads can prevent future
+    // updates. Leave the move and any replacement decision to Finder.
+    private func offerInstall() -> Bool {
+        let app = Bundle.main.bundleURL
+        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        guard app.path.hasPrefix("/Volumes/Now Playing") || app.path.contains("/AppTranslocation/")
+              || downloads.map({ app.path.hasPrefix($0.path + "/") }) == true else { return false }
+        let alert = NSAlert()
+        alert.messageText = "Drag Now Playing to Applications"
+        alert.informativeText = "In Finder, drag Now Playing.app to the Applications folder. Open it there so updates can install."
+        alert.addButton(withTitle: "Show Applications and Quit")
+        alert.addButton(withTitle: "Continue Here")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications", isDirectory: true))
+        return true
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if offerInstall() { NSApp.terminate(nil); return }
         // The accessory app has no storyboard to install standard editor shortcuts.
         let main = NSMenu()
         let edit = NSMenu(title: "Edit")
@@ -48,8 +67,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         model.onQuit = { [weak self] in self?.finishQuit(restored: $0) }
         updates.start()
         iconUpdates = model.$error.removeDuplicates().sink { [weak self] in self?.displayIcon(error: $0) }
-        DistributedNotificationCenter.default().addObserver(
-            self, selector: #selector(trackChanged), name: .init("com.apple.Music.playerInfo"), object: nil)
+        let sources = PlaybackSources.shared
+        sources.onChange = { [weak self] in
+            self?.recaps.cancelPoll()
+            self?.recaps.tick()
+            self?.model.refresh()
+        }
+        for name in sources.all.compactMap(\.notification) {
+            DistributedNotificationCenter.default().addObserver(
+                self, selector: #selector(trackChanged), name: name, object: nil)
+        }
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(trackChanged), name: NSWorkspace.didWakeNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -89,12 +116,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     @objc private func trackChanged(_ notification: Notification) {
         if notification.name == NSWorkspace.didWakeNotification { recaps.suspend() }
+        else if !PlaybackSources.shared.handles(notification.name) { return }
         recaps.tick()
-        if notification.name == NSWorkspace.didWakeNotification { model.tick() }
+        if notification.name == NSWorkspace.didWakeNotification { model.refresh() }
         else if model.started { model.refresh(afterChange: true) }
     }
 
-    @objc private func suspendRecaps() { recaps.suspend() }
+    @objc private func suspendRecaps() {
+        recaps.suspend()
+        model.suspendPlayback()
+    }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse, withCompletionHandler completion: @escaping () -> Void) {
@@ -107,17 +138,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     @objc private func showRecap() {
         if recapWindow == nil {
-            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 710),
+            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 828, height: 632),
                                  styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                  backing: .buffered, defer: false)
-            panel.title = "Daily Recap"
+            panel.title = "Listening Recap"
             panel.isReleasedWhenClosed = false
             panel.contentView = NSHostingView(rootView: RecapView(controller: recaps))
             panel.center()
             recapWindow = panel
-        }
-        if recapWindow?.isVisible == false, let latest = recaps.drafts.first(where: { !$0.preview }) {
-            recaps.selection = latest.id
         }
         NSApp.activate(ignoringOtherApps: true)
         recapWindow?.makeKeyAndOrderFront(nil)
@@ -132,7 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if NSApp.currentEvent?.type == .rightMouseUp {
             let menu = NSMenu()
             menu.addItem(withTitle: "Now Playing…", action: #selector(show), keyEquivalent: "").target = self
-            menu.addItem(withTitle: "Daily Recap…", action: #selector(showRecap), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Listening Recap…", action: #selector(showRecap), keyEquivalent: "").target = self
             menu.addItem(.separator())
             updates.addItems(to: menu)
             if model.canErase {
@@ -165,6 +193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if item == nil { return .terminateNow }
         if !terminating {
             terminating = true
             model.quit()

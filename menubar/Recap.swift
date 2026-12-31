@@ -12,6 +12,11 @@ struct Recap {
     }
 
     let day: String
+    let firstDay: String
+    var shareBoundary: Date { tracks.map(\.shareBoundary).max()! }
+    var spansDays: Bool { firstDay != day }
+    var includesPodcasts: Bool { tracks.contains { $0.sourceID == Podcasts.id } }
+    var rankingTitle: String { includesPodcasts ? "Top creators" : "Top artists" }
     let plays: Int
     let artists: Int
     let duration: String
@@ -20,27 +25,36 @@ struct Recap {
     let repeats: Int
     let tracks: [Listen]
 
-    var date: String { RecapDate.label(day, format: "EEEE, MMMM d") }
-    var shortDate: String { RecapDate.label(day, format: "MMM d") }
+    var date: String { spansDays ? shortDate : RecapDate.label(day, format: "EEEE, MMMM d") }
+    var shortDate: String {
+        let last = RecapDate.label(day, format: "MMM d")
+        return spansDays ? RecapDate.label(firstDay, format: "MMM d") + " – " + last : last
+    }
     var playCount: String { plays == 1 ? "1 play" : "\(plays) plays" }
-    var artistCount: String { artists == 1 ? "1 artist" : "\(artists) artists" }
+    var artistCount: String {
+        let role = includesPodcasts ? "creator" : "artist"
+        return "\(artists) \(role)" + (artists == 1 ? "" : "s")
+    }
 
-    static let websiteURL = "https://now-playing-mac.vercel.app/"
+    static let websiteURL = "https://getnowplaying.vercel.app/"
 
     // The caption stands on its own, including when the graphic is unavailable.
-    var shareText: String {
+    var shareText: String { shareText(question: "") }
+
+    func shareText(question: String) -> String {
         let summary = "My \(shortDate) listening recap 🎧\n\(duration) · \(playCount) · \(artistCount)"
-        let credit = "\n\nGet Now Playing for Mac\n"
+        let extra = question.isEmpty ? "" : question + "\n\n"
+        let lead = Self.fitsPost(summary + "\n\n" + extra + "Get Now Playing\n") ? extra : ""
+        let credit = "\n\n" + lead + "Get Now Playing\n"
         var names = top.map(\.name)
         while !names.isEmpty {
-            let label = names.count == 1 ? "Top artist" : "Top artists"
+            let label = names.count == 1 ? String(rankingTitle.dropLast()) : rankingTitle
             let line = "\(label) — " + names.joined(separator: ", ")
             let caption = summary + "\n" + line + credit
             // Reserve 23 for the shortened link. Counting every non-ASCII
             // scalar twice leaves room for emoji and double-weight names.
             // Omit unsafe metadata instead of creating links, mentions or tags.
-            let weight = caption.unicodeScalars.reduce(0) { $0 + ($1.isASCII ? 1 : 2) }
-            if weight + 23 <= 280 && !line.contains(where: { "@＠#＃$.:/".contains($0) || $0.isNewline }) {
+            if Self.fitsPost(caption) && !line.contains(where: { "@＠#＃$.:/".contains($0) || $0.isNewline }) {
                 return caption + Self.websiteURL
             }
             names.removeLast()
@@ -48,27 +62,23 @@ struct Recap {
         return summary + credit + Self.websiteURL
     }
 
-    var composerURL: URL? {
-        var intent = URLComponents()
-        intent.scheme = "https"
-        intent.host = "x.com"
-        intent.path = "/intent/tweet"
-        intent.queryItems = [URLQueryItem(name: "text", value: shareText)]
-        // Some form decoders read a literal plus sign in an artist's name as a space.
-        intent.percentEncodedQuery = intent.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        return intent.url
+    private static func fitsPost(_ captionBeforeURL: String) -> Bool {
+        captionBeforeURL.unicodeScalars.reduce(23) { $0 + ($1.isASCII ? 1 : 2) } <= 280
     }
+
+    var composerURL: URL? { ShareDestination.x.url(caption: shareText) }
 
     var summaryImage: RecapImage {
         let ranks = top.map { "\($0.name) (\($0.count))" }.joined(separator: ", ")
-        let summary = "\(date). \(duration), \(playCount), \(artistCount). Top artists include \(ranks). "
+        let summary = "\(date). \(duration), \(playCount), \(artistCount). \(rankingTitle) include \(ranks). "
             + "\(favorite.title) by \(favorite.artist) played \(repeats) time\(repeats == 1 ? "" : "s")."
         return RecapImage(id: "01-daily-recap.png", description: summary)
     }
 
     init?(_ tracks: [Listen]) {
-        guard let first = tracks.first, tracks.allSatisfy({ $0.day == first.day }) else { return nil }
-        day = first.day
+        guard let start = tracks.map(\.day).min(), let end = tracks.map(\.day).max() else { return nil }
+        firstDay = start
+        day = end
         plays = tracks.count
         let seconds = Int(tracks.reduce(0) { $0 + $1.seconds })
         let minutes = seconds / 60

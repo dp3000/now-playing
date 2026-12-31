@@ -15,7 +15,7 @@ final class Model: ObservableObject {
     @Published private(set) var reconnect = false
     @Published private(set) var busy = false
     @Published private(set) var error: String?
-    @Published private(set) var note = "Waiting for Apple Music"
+    @Published private(set) var note = "Waiting for playback"
     @Published private(set) var song: Song?
     @Published private(set) var uncertain = false
     @Published private(set) var blocked = false
@@ -26,6 +26,7 @@ final class Model: ObservableObject {
     private var sync: Sync?
     private let store: LocalStore
     private let config: URLSessionConfiguration
+    private let sources: PlaybackSources
     private var client: Slack
     private var nextCheck = Date.distantPast
     private var nextLoad = Date.distantPast
@@ -42,7 +43,9 @@ final class Model: ObservableObject {
     private var disconnecting = false
     private var quitting = false
 
-    init(store: LocalStore = LocalStore(), config: URLSessionConfiguration = .ephemeral) {
+    init(store: LocalStore = LocalStore(), config: URLSessionConfiguration = .ephemeral,
+         sources: PlaybackSources? = nil) {
+        self.sources = sources ?? .shared
         self.store = store
         self.config = config
         client = Slack(config: config, checkAccess: store.checkAccess, save: store.confirm)
@@ -106,7 +109,7 @@ final class Model: ObservableObject {
         cachedCover = nil
         cachedSong = nil
         pausedAt = nil
-        note = "Waiting for Apple Music"
+        note = "Waiting for playback"
         nextCheck = .distantPast
         disconnecting = false
         eraseRequested = false
@@ -238,9 +241,15 @@ final class Model: ObservableObject {
         }
     }
 
-    func refresh(afterChange: Bool = false) {
+    // Invalidate work waiting on a player, artwork or Slack. A fresh read on
+    // wake is queued even when the old request has not yet completed.
+    func suspendPlayback() {
         revision += 1
         scheduled?.cancel()
+    }
+
+    func refresh(afterChange: Bool = false) {
+        suspendPlayback()
         if afterChange && !busy {
             scheduled = Task {
                 try? await Task.sleep(nanoseconds: 1_350_000_000)
@@ -322,43 +331,56 @@ final class Model: ObservableObject {
             return
         }
         if case SlackError.reconnect = issue { reconnect = true }
-        error = issue is URLError ? "Can’t reach Slack or Apple Music. Check your internet connection." : issue.localizedDescription
+        error = issue is URLError ? "Can’t reach Slack or the artwork service. Check your internet connection." : issue.localizedDescription
     }
 
     private func synchronize(_ sync: Sync, version: Int) async throws {
         let enabled = sync.state.choices
-        let track: Song?
+        let sourceRemoved = song.map { !sources.enabled.contains($0.sourceID) } ?? false
+        var track: Song?
         var issue: Error?
-        do { track = enabled.active ? try Music.playing() : nil }
-        catch { track = nil; issue = error }
-        song = track
+        do { track = enabled.active ? try await sources.playing() : nil }
+        catch { issue = error }
+        guard version == revision else { return }
         var artwork: Data?
-        if enabled.art, let track {
-            if cachedSong != track || (cachedCover == nil && Date().timeIntervalSince(cacheTime) > 180) {
-                do {
-                    let image = try await Music.cover(track)
-                    guard revision == version, try Music.playing() == track else {
-                        if version == revision { refresh(afterChange: true) }
-                        return
-                    }
-                    cachedSong = track
+        if enabled.art, let candidate = track {
+            if cachedSong != candidate || (cachedCover == nil && store.now().timeIntervalSince(cacheTime) > 180) {
+                var image: Data?
+                do { image = try await sources.cover(candidate) }
+                catch { issue = error }
+                guard revision == version else { return }
+                // Even a failed request can outlive a track. Never publish the
+                // pre-request title if access was lost or playback changed.
+                do { track = try await sources.playing() }
+                catch { track = nil; issue = error }
+                guard revision == version else { return }
+                if let track, track != candidate {
+                    refresh(afterChange: true)
+                    return
+                }
+                if track != nil && issue == nil {
+                    cachedSong = candidate
                     cachedCover = image
-                    cacheTime = Date()
-                } catch { issue = error }
+                    cacheTime = store.now()
+                }
             }
             if cachedSong == track { artwork = cachedCover }
-        } else {
+        }
+        if !enabled.art || track == nil {
             cachedSong = nil
             cachedCover = nil
         }
-        guard version == revision else { return }
-        if track == nil && enabled.active && sync.state.needsRestore && issue == nil && !busy {
-            if pausedAt == nil { pausedAt = Date() }
-            if Date().timeIntervalSince(pausedAt!) < 12 { note = "Paused. Restoring your profile shortly."; return }
+        song = track
+        let now = store.now()
+        if track == nil && enabled.active && !sourceRemoved && !sources.enabled.isEmpty &&
+            sync.state.needsRestore && issue == nil && !busy {
+            if pausedAt == nil { pausedAt = now }
+            if now.timeIntervalSince(pausedAt!) < 12 { note = "Paused. Restoring your profile shortly."; return }
         }
         pausedAt = nil
-        note = try await sync.update(song: track, cover: artwork) { self.revision == version }
+        note = try await sync.update(song: track, cover: artwork, now: now) { self.revision == version }
         if !enabled.active { note = "Sync is off" }
+        else if sources.enabled.isEmpty { note = "Choose a source to start sharing" }
         if let issue { throw issue }
     }
 

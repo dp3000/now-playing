@@ -155,7 +155,7 @@ struct RecapArt {
         cg.restoreGState()
         ring(cx, cy, 95 * k, 0.7, color(0x844986, 0.21))
         photo(brand, rect(cx - 36 * k, cy - 85 * k, 72 * k, 72 * k))
-        text("DAILY RECAP", cx, cy + 35 * k, 15.3 * k, .heavy, ink, 1.45 * k, 0.5)
+        text("MY RECAP", cx, cy + 35 * k, 15.3 * k, .heavy, ink, 1.45 * k, 0.5)
         text("SIDE  A", cx, cy + 58 * k, 11 * k, .bold, muted, 1.25 * k, 0.5)
     }
     private func mainCard(_ recap: Recap) {
@@ -175,7 +175,7 @@ struct RecapArt {
         area(panel, color(0xfffeff, 0.965), 29)
         cg.restoreGState()
         area(rect(396, 361, 1, 165), hair)
-        text("TOP ARTISTS", 48, 372, 16.5, .heavy, muted, 1.65)
+        text(recap.rankingTitle.uppercased(), 48, 372, 16.5, .heavy, muted, 1.65)
         text("PLAYS", 364, 372, 14.5, .bold, muted, 1.25, 1)
         for (i, artist) in recap.top.enumerated() {
             let y = 419 + CGFloat(i) * 46

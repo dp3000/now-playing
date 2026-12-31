@@ -10,6 +10,7 @@ final class RecapController: ObservableObject {
     @Published private(set) var failure: String?
     @Published private(set) var renderError: String?
     @Published private(set) var musicError: String?
+    @Published private(set) var lastShare: Date?
     @Published var selection: URL?
     var onReady: ((Recap) -> Void)?
 
@@ -28,6 +29,7 @@ final class RecapController: ObservableObject {
     }
 
     func setEnabled(_ value: Bool) {
+        cancelPoll()
         enabled = value
         defaults.set(value, forKey: Self.preference)
         if !value {
@@ -39,12 +41,36 @@ final class RecapController: ObservableObject {
         tick()
     }
 
-    func suspend() { history?.suspend() }
+    private var poll: Task<Void, Never>?
+
+    func cancelPoll() {
+        poll?.cancel()
+        poll = nil
+    }
+
+    func tick() {
+        guard failure == nil else { return }
+        guard enabled else { tick { nil }; return }
+        guard poll == nil else { return }
+        poll = Task {
+            let result: Result<Playback?, Error>
+            var warning: String?
+            do { result = .success(try await PlaybackSources.shared.playback { warning = $0.localizedDescription }) }
+            catch { result = .failure(error) }
+            guard !Task.isCancelled else { return }
+            poll = nil
+            tick(sourceWarning: warning) { try result.get() }
+        }
+    }
+
+    func suspend() { cancelPoll(); history?.suspend() }
 
     func clear() {
         guard !rendering else { return }
         do {
+            cancelPoll()
             try archive.clear()
+            lastShare = nil
             history = ListeningHistory()
             drafts = []
             todayCount = 0
@@ -56,6 +82,8 @@ final class RecapController: ObservableObject {
         } catch { failure = "Couldn’t clear the local recaps. \(error.localizedDescription)" }
     }
 
+    func dismissRenderError() { renderError = nil }
+
     func retry() {
         failure = nil
         renderError = nil
@@ -64,17 +92,21 @@ final class RecapController: ObservableObject {
     }
 
     func tick(now: Date = Date(), calendar: Calendar = Calendar(identifier: .gregorian),
-              sample: @MainActor () throws -> Playback? = Music.playback) {
+              sourceWarning: String? = nil, sample: @MainActor () throws -> Playback?) {
         guard failure == nil else { return }
         let today = RecapDate.key(now, in: calendar)
         let cutoff = RecapDate.cutoff(now, in: calendar)
         if !enabled, !dirty, today == checkedDay, cutoff == checkedCutoff { return }
         do {
             let first = history == nil
-            if first { history = try archive.load() }
+            if first {
+                lastShare = try archive.lastShare()
+                history = try archive.load()
+                history?.migrateLegacyHours(now: now, calendar: calendar)
+            }
             let refresh = !rendering && (today != checkedDay || cutoff != checkedCutoff)
+            let oldest = RecapDate.key(calendar.date(byAdding: .day, value: -7, to: now)!, in: calendar)
             if refresh {
-                let oldest = RecapDate.key(calendar.date(byAdding: .day, value: -7, to: now)!, in: calendar)
                 try archive.prune(before: oldest, includingPreviews: first)
                 history?.rollOver(before: oldest, through: cutoff)
                 dirty = dirty || FileManager.default.fileExists(atPath: archive.root.path)
@@ -83,7 +115,7 @@ final class RecapController: ObservableObject {
                 do {
                     let playback = try sample()
                     if history?.observe(playback, at: now, calendar: calendar) == true { dirty = true }
-                    if musicError != nil { musicError = nil }
+                    if musicError != sourceWarning { musicError = sourceWarning }
                 } catch {
                     suspend()
                     musicError = error.localizedDescription
@@ -101,8 +133,8 @@ final class RecapController: ObservableObject {
                 let groups = Dictionary(grouping: plays.filter { $0.day <= cutoff }, by: \.day)
                 let recaps = groups.keys.sorted(by: >).compactMap { Recap(groups[$0]!) }
                 let saved = recaps.compactMap(archive.saved)
-                let previews = drafts.filter { $0.preview && $0.recap.day == today }
-                for expired in drafts where expired.preview && expired.recap.day != today {
+                let previews = drafts.filter { $0.preview && $0.recap.firstDay >= oldest }
+                for expired in drafts where expired.preview && expired.recap.firstDay < oldest {
                     try? FileManager.default.removeItem(at: expired.folder)
                 }
                 drafts = previews + saved
@@ -120,9 +152,27 @@ final class RecapController: ObservableObject {
         }
     }
 
-    func previewToday(now: Date = Date(), calendar: Calendar = Calendar(identifier: .gregorian)) {
-        let day = RecapDate.key(now, in: calendar)
-        guard let history, let recap = Recap(history.plays.filter { $0.day == day }) else { return }
+    func markShared(_ draft: RecapDraft) {
+        // A browser handoff has no publication receipt. Advance only on confirmation,
+        // and through the last play in the reviewed snapshot, never through "now".
+        let boundary = draft.recap.shareBoundary
+        guard drafts.contains(where: { $0.id == draft.id }), lastShare.map({ $0 < boundary }) ?? true else { return }
+        do {
+            try archive.recordShare(boundary)
+            lastShare = boundary
+        } catch { renderError = "Couldn’t save the share date. \(error.localizedDescription)" }
+    }
+
+    func preview(_ period: RecapPeriod, start: Date, end: Date, now: Date = Date(),
+                 calendar: Calendar = Calendar(identifier: .gregorian)) {
+        guard !rendering else { return }
+        guard let history, let recap = Recap(history.plays.filter({
+            period.includes($0, now: now, calendar: calendar, lastShare: lastShare, start: start, end: end)
+        })) else {
+            selection = nil
+            renderError = "No qualifying plays in this period. Try another date range."
+            return
+        }
         generate([recap], preview: true)
     }
 
@@ -147,6 +197,7 @@ final class RecapController: ObservableObject {
                 }
             } catch {
                 // A failed image export shouldn't interrupt subsequent listening.
+                if preview { selection = nil }
                 renderError = "Couldn’t prepare your recap. \(error.localizedDescription)"
             }
         }

@@ -1,0 +1,33 @@
+name: Mac release checks
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [menubar/**, tests/**, build-tools/**, inference/**, assets/**, build.sh, test.sh, .github/workflows/macos.yml]
+  push:
+    branches: [main, 'codex/now-playing-2.5']
+    paths: [menubar/**, tests/**, build-tools/**, inference/**, assets/**, build.sh, test.sh, .github/workflows/macos.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run native Swift checks without a model
+        run: |
+          uname -m
+          zsh -x ./test.sh
+      - name: Build universal app and installers
+        run: ./build.sh
+      - name: Check fresh install and upgrade on a disposable Mac
+        run: ./build-tools/smoke-mac.sh

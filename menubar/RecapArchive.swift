@@ -15,27 +15,28 @@ struct RecapDraft: Identifiable {
         return pasteboard.setData(data, forType: .png)
     }
 
-    @MainActor func openInX(copyGraphic: Bool, pasteboard: NSPasteboard, open: (URL) -> Bool) throws -> Bool {
-        guard let url = recap.composerURL else { throw Problem("Couldn’t prepare the post.") }
+    @MainActor func openInX(caption: String? = nil, copyGraphic: Bool, pasteboard: NSPasteboard, open: (URL) -> Bool) throws -> Bool {
+        guard let url = ShareDestination.x.url(caption: caption ?? recap.shareText) else { throw Problem("Couldn’t prepare the post.") }
         let copied = copyGraphic && copySummaryGraphic(to: pasteboard)
         guard open(url) else { throw Problem("Couldn’t open X. Use Copy text to share the recap in your browser.") }
         return copied
     }
 
-    func exportPost(to parent: URL) throws -> URL {
-        let destination = parent.appendingPathComponent("Now Playing \(recap.day)")
+    func exportPost(to parent: URL, caption: String? = nil) throws -> URL {
+        let label = recap.spansDays ? "\(recap.firstDay) to \(recap.day)" : recap.day
+        let destination = parent.appendingPathComponent("Now Playing \(label)")
         let files = FileManager.default
         try files.createDirectory(at: destination, withIntermediateDirectories: false)
         let image = recap.summaryImage
         try files.copyItem(at: file(image), to: destination.appendingPathComponent(image.id))
-        try recap.writePost(to: destination)
+        try recap.writePost(to: destination, caption: caption)
         return destination
     }
 }
 
 private extension Recap {
-    func writePost(to folder: URL) throws {
-        try shareText.write(to: folder.appendingPathComponent("Post.txt"), atomically: true, encoding: .utf8)
+    func writePost(to folder: URL, caption: String? = nil) throws {
+        try (caption ?? shareText).write(to: folder.appendingPathComponent("Post.txt"), atomically: true, encoding: .utf8)
         let tracks = tracks.enumerated().map { index, track in
             "\(index + 1). \(track.title) — \(track.artist)"
         }.joined(separator: "\n")
@@ -48,6 +49,17 @@ struct RecapArchive {
     let resources: URL
     private var history: URL { root.appendingPathComponent("history.json") }
     private let files = FileManager.default
+
+    private var marker: URL { root.appendingPathComponent("shared.json") }
+
+    func lastShare() throws -> Date? {
+        guard files.fileExists(atPath: marker.path) else { return nil }
+        return try JSONDecoder().decode(Date.self, from: Data(contentsOf: marker))
+    }
+
+    func recordShare(_ boundary: Date) throws {
+        try JSONEncoder().encode(boundary).write(to: marker, options: .atomic)
+    }
 
     func load() throws -> ListeningHistory {
         guard files.fileExists(atPath: history.path) else { return ListeningHistory() }

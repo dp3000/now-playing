@@ -46,6 +46,13 @@ func checkRecaps() async throws {
     }
     check(midnight.plays.map(\.day) == ["2026-12-29"] && midnight.plays.first?.seconds == 35,
           "Midnight doesn't split a listen or change its start day")
+    var transition = ListeningHistory()
+    transition.observe(playback(30, duration: 60), at: midnightStart.addingTimeInterval(-30), calendar: calendar)
+    transition.observe(playback(50, duration: 60), at: midnightStart.addingTimeInterval(-10), calendar: calendar)
+    transition.observe(playback(10, "Next", duration: 20), at: midnightStart.addingTimeInterval(10), calendar: calendar)
+    check(transition.plays.map(\.day) == ["2026-12-29", "2026-12-30"] &&
+          transition.plays.map(\.shareBoundary) == [midnightStart, midnightStart.addingTimeInterval(10)],
+          "Sharing yesterday keeps today's play even if both qualified on the same poll")
     var stream = ListeningHistory()
     let radio = Playback(title: "Station", artist: "", album: "", position: nil, duration: nil, playing: true)
     for elapsed in [0, 15, 30] {
@@ -113,7 +120,7 @@ func checkRecaps() async throws {
         check(intent.scheme == "https" && intent.host == "x.com" && intent.path == "/intent/tweet"
               && intent.queryItems == [URLQueryItem(name: "text", value: sample.shareText)]
               && !intent.percentEncodedQuery!.contains("+") && sample.shareText.contains("2m · 1 play · 1 artist")
-              && sample.shareText.hasSuffix("https://now-playing-mac.vercel.app/")
+              && sample.shareText.hasSuffix("https://getnowplaying.vercel.app/")
               && sample.shareText.dropLast(Recap.websiteURL.count).unicodeScalars.reduce(23, { $0 + ($1.isASCII ? 1 : 2) }) <= 280
               && !sample.shareText.contains("@not-a-tag"), "X prefill safely encodes \(artist.prefix(12))")
         if artist.contains("+") { check(sample.shareText.contains(artist), "Preserve punctuation in artist names") }

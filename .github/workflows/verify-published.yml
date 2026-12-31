@@ -1,0 +1,16 @@
+name: Verify published Sparkle update
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the stable update over the previous release
+        run: ./build-tools/test-published.sh

@@ -75,10 +75,12 @@ if [[ -n "${NOTARY_PROFILE:-}" ]]; then
   "$sparkle/bin/sign_update" --account "$account" --verify "$stage/feed/Now-Playing.zip" "$signature"
   [[ "$(xmllint --xpath 'string(/rss/channel/item/enclosure/@url)' "$feed")" == "$releases/download/v$version/Now-Playing.zip" ]]
 fi
+./build-tools/dmg.sh "$bundle" "$stage/Now-Playing.dmg"
 if [[ -d "$app" ]]; then mv "$app" "$stage/previous.app"; fi
 if [[ -f dist/appcast.xml ]]; then mv dist/appcast.xml "$stage/previous.xml"; fi
 mv "$bundle" "$app"
+mv "$stage/Now-Playing.dmg" dist/
 mv "$stage/feed/Now-Playing.zip" "$archive"
 if [[ -n "${NOTARY_PROFILE:-}" ]]; then mv "$feed" dist/; fi
-echo "Built $app and $archive"
+echo "Built $app, $archive and dist/Now-Playing.dmg"
 if [[ $identity == - ]]; then echo 'Local ad hoc signature only. Not notarized.'; fi

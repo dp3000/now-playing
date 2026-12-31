@@ -1,0 +1,14 @@
+{
+  "samples": [
+    { "at": 1,  "source": "music",   "title": "Sketch",  "artist": "Roll", "position": 0,  "duration": 90, "playing": true },
+    { "at": 11, "source": "spotify", "title": "Sketch",  "artist": "Roll", "position": 0,  "duration": 90, "playing": true },
+    { "at": 21, "source": "spotify", "title": "Sketch",  "artist": "Roll", "position": 10, "duration": 90, "playing": true },
+    { "at": 31, "source": "spotify", "title": "Sketch",  "artist": "Roll", "position": 20, "duration": 90, "playing": true },
+    { "at": 34, "source": "spotify", "title": "Sketch",  "artist": "Roll", "position": 20, "duration": 90, "playing": false },
+    { "at": 38, "source": "spotify", "title": "Sketch",  "artist": "Roll", "position": 20, "duration": 90, "playing": true },
+    { "at": 48, "source": "spotify", "title": "Sketch",  "artist": "Roll", "position": 30, "duration": 90, "playing": true },
+    { "at": 48, "source": "music",   "title": "Chorus",  "artist": "Folk", "position": 0,  "duration": 20, "playing": true },
+    { "at": 58, "source": "music",   "title": "Chorus",  "artist": "Folk", "position": 10, "duration": 20, "playing": true }
+  ],
+  "expected": { "plays": 2, "artists": 2, "duration": "40s", "top": "Roll", "sharedThrough": 48, "remaining": 1 }
+}

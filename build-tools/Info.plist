@@ -8,8 +8,8 @@
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleExecutable</key><string>NowPlaying</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>6</string>
-  <key>CFBundleShortVersionString</key><string>2.4</string>
+  <key>CFBundleVersion</key><string>7</string>
+  <key>CFBundleShortVersionString</key><string>2.5</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>LSMultipleInstancesProhibited</key><true/>
@@ -21,7 +21,7 @@
   <key>SUEnableAutomaticChecks</key><true/>
   <key>SUAutomaticallyUpdate</key><true/>
   <key>NSAppleEventsUsageDescription</key>
-  <string>Now Playing reads Apple Music playback on this Mac for the features you enable, including local daily recaps and Slack profile updates.</string>
+  <string>Now Playing reads playback from Apple Music or Spotify when selected for local listening recaps or Slack profile updates.</string>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>

@@ -1,0 +1,100 @@
+name: Desktop release checks
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [desktop/**, tests/listens.json, assets/Sorbet.png, .github/workflows/desktop.yml]
+  push:
+    branches: [main, 'codex/now-playing-2.5']
+    paths: [desktop/**, tests/listens.json, assets/Sorbet.png, .github/workflows/desktop.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up stable Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt --no-self-update
+      - name: Check formatting
+        run: cargo +stable fmt --check
+      - name: Install Linux desktop test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus-x11 xvfb xauth xdotool libgl1-mesa-dri libglx-mesa0
+      - name: Run tests
+        run: cargo +stable test --locked
+      - name: Read simulated MPRIS metadata on a private bus
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- env NOW_PLAYING_PRIVATE_BUS=1 cargo +stable test --locked mpris_fixture -- --ignored
+      - name: Compile
+        run: cargo +stable build --release --locked
+      - name: Build Debian installer
+        if: runner.os == 'Linux'
+        run: |
+          ldd target/release/now-playing
+          ./packaging/linux.sh
+          dpkg-deb --extract dist/Now-Playing-Linux-amd64.deb target/verified
+          cmp target/release/now-playing target/verified/usr/bin/now-playing
+      - name: Build per-user Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (!(Test-Path $compiler)) {
+            choco install nsis --version=3.13.0 --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $version = (cargo +stable metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          python packaging/notices.py x86_64-pc-windows-msvc target/third-party.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $compiler "/DAppVersion=$version" packaging/windows.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          7z x -otarget/verified dist/Now-Playing-Windows-x64.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash target/release/now-playing.exe).Hash -ne (Get-FileHash target/verified/now-playing.exe).Hash) {
+            throw "Windows installer payload differs from the compiled application."
+          }
+      - name: Exercise Debian install, launch, upgrade and removal
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- xvfb-run -a ./packaging/smoke-linux.sh
+      - name: Set up software OpenGL for the Windows virtual display
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $file = "$env:RUNNER_TEMP/mesa.7z"
+          Invoke-WebRequest -Uri 'https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z' -OutFile $file
+          if ((Get-FileHash $file).Hash -ne '13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c') {
+            throw "Unexpected Mesa archive checksum"
+          }
+          7z e $file "-o$env:RUNNER_TEMP/now-playing-mesa" 'x64\*.dll'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise Windows install, launch, upgrade and removal
+        if: runner.os == 'Windows'
+        run: pwsh -NoProfile -File ./packaging/smoke-windows.ps1 -MesaDir "$env:RUNNER_TEMP/now-playing-mesa"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: preview-${{ matrix.os }}
+          retention-days: 7
+          path: desktop/dist/Now-Playing-*
+          if-no-files-found: error
+      - name: Read playing and paused metadata through the Windows media broker
+        if: runner.os == 'Windows'
+        timeout-minutes: 2
+        run: cargo +stable test --locked smtc_fixture -- --ignored --nocapture

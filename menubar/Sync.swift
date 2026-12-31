@@ -7,7 +7,7 @@ struct Status: Codable, Equatable {
     static let empty = Status(title: "", emoji: "", expires: 0)
     var blank: Bool { title.isEmpty && emoji.isEmpty }
 
-    static func music(_ title: String, now: Int) -> Status {
+    static func music(_ title: String, now: Int, emoji: String = ":notes:") -> Status {
         let clean = title.components(separatedBy: .newlines).joined(separator: " ")
         var text = ""
         for char in clean {
@@ -18,7 +18,7 @@ struct Status: Codable, Equatable {
             }
             text.append(char)
         }
-        return Status(title: text, emoji: ":notes:", expires: now + 600)
+        return Status(title: text, emoji: emoji, expires: now + 600)
     }
 }
 
@@ -94,10 +94,10 @@ final class Sync {
     }
 
     func update(song: Song?, cover: Data?, now: Date = Date(), current: () -> Bool) async throws -> String {
-        let title = state.choices.title ? song?.title : nil
+        let statusTrack = state.choices.title ? song : nil
         let image = state.choices.art && song != nil ? cover : nil
-        guard state.needsRestore || title != nil || image != nil else {
-            return song != nil && state.choices.art ? "No matching album artwork" : "Waiting for Apple Music"
+        guard state.needsRestore || statusTrack != nil || image != nil else {
+            return song != nil && state.choices.art ? "No matching artwork" : "Waiting for playback"
         }
         let profile = try await client.profile()
         guard current() else { return "Updating…" }
@@ -105,7 +105,7 @@ final class Sync {
         var statusError: Error?
         let previousStatus = state.status
         do {
-            if let note = try await updateTitle(title, profile: profile, now: now) { notes.append(note) }
+            if let note = try await updateTitle(statusTrack, profile: profile, now: now) { notes.append(note) }
         } catch SlackError.revoked { throw SlackError.revoked }
         catch { statusError = error }
         if current(), image != nil || state.backup != nil {
@@ -117,21 +117,21 @@ final class Sync {
             }
         }
         if let statusError { throw statusError }
-        if song != nil && state.choices.art && image == nil { notes.append("No matching album artwork") }
+        if song != nil && state.choices.art && image == nil { notes.append("No matching artwork") }
         try save(state)
         if !notes.isEmpty { return notes.joined(separator: " · ") }
-        return song == nil ? "Waiting for Apple Music" : "Syncing with Slack"
+        return song == nil ? "Waiting for playback" : "Syncing with Slack"
     }
 
-    private func updateTitle(_ title: String?, profile: Profile, now: Date) async throws -> String? {
+    private func updateTitle(_ track: Song?, profile: Profile, now: Date) async throws -> String? {
         if profile.status != state.status {
             if state.status != nil {
                 state.status = nil
                 try save(state)
             }
-            if !profile.status.blank { return title == nil ? nil : "Keeping your existing status" }
+            if !profile.status.blank { return track == nil ? nil : "Keeping your existing status" }
         }
-        guard let title else {
+        guard let track else {
             if state.status != nil {
                 try await client.status(.empty)
                 state.status = nil
@@ -140,9 +140,11 @@ final class Sync {
             return nil
         }
         let time = Int(now.timeIntervalSince1970)
-        let next = Status.music(title, now: time)
-        if let last = state.status, last.title == next.title, last.expires - time > 300 { return nil }
-        if now.timeIntervalSince(lastStatusChange) < 7 { return "Waiting for the song to settle" }
+        let next = Status.music(track.title, now: time, emoji: track.statusEmoji)
+        if let last = state.status, last.title == next.title, last.emoji == next.emoji, last.expires - time > 300 {
+            return nil
+        }
+        if now.timeIntervalSince(lastStatusChange) < 7 { return "Waiting for playback to settle" }
         try await client.status(next)
         lastStatusChange = now
         state.status = next

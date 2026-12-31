@@ -8,47 +8,69 @@ struct Panel: View {
 
     private let accent = Color(hex: 0xb42551)
     private var signIn: Bool { model.workspace == nil || model.reconnect }
+    @ObservedObject private var sources = PlaybackSources.shared
+    @ViewState private var slack = false
+    private var highlight: Color { appearance == .dark ? .pink : accent }
+
     var body: some View {
-        VStack(spacing: 0) {
-            if signIn {
-                welcome
-            } else {
-                settings
-            }
-            if let message = model.error {
-                Text(message).foregroundStyle(.secondary).font(.callout)
-                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 12).accessibilityLabel("Error. " + message)
-            } else if let notice = model.notice {
-                Text(notice).foregroundStyle(.secondary).font(.callout)
-                    .multilineTextAlignment(.center).padding(.top, 10)
-            }
-            Spacer(minLength: 10)
-            actions
-            Divider().padding(.vertical, 12)
-            Button(action: showRecap) {
-                HStack(spacing: 9) {
-                    Image(systemName: "opticaldisc").foregroundStyle(appearance == .dark ? Color.pink : accent)
-                    Text("Daily Recap").fontWeight(.semibold)
-                    Spacer()
-                    Text(recapStatus).foregroundStyle(.secondary)
-                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+        VStack(spacing: 16) {
+            HStack(spacing: 12) {
+                Sorbet(size: 68)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Now Playing").font(.system(size: 25, weight: .bold, design: .rounded))
+                    if let song = model.song {
+                        Text(song.title + " · " + song.artist).lineLimit(1)
+                            .font(.callout).foregroundStyle(.secondary)
+                    } else {
+                        Text(recaps.enabled ? "\(recaps.todayCount) " + (recaps.todayCount == 1 ? "play" : "plays") + " today" : "Listening history is off")
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                .font(.system(size: 13)).contentShape(Rectangle())
-            }.buttonStyle(.plain)
+                Spacer()
+            }
+            Picker("Settings", selection: $slack) {
+                Text("Sources").tag(false)
+                Text(model.error != nil ? "Slack •" : "Slack").tag(true)
+            }.labelsHidden().pickerStyle(.segmented)
+            ScrollView {
+                if slack {
+                    VStack(spacing: 12) {
+                        if signIn { welcome } else { settings }
+                        if let message = model.error ?? model.notice {
+                            Text(message).foregroundStyle(.secondary).font(.callout)
+                                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                        }
+                        actions
+                    }.padding(.horizontal, 4).padding(.bottom, 8)
+                } else { sourceList }
+            }
+            Button(action: showRecap) {
+                HStack(spacing: 12) {
+                    Image(systemName: "opticaldisc").font(.title)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Listening Recap").fontWeight(.semibold)
+                        Text("Choose a period, edit and share").font(.caption).opacity(0.85)
+                    }
+                    Spacer()
+                    Text(recapStatus).font(.callout)
+                    Image(systemName: "chevron.right")
+                }
+                .padding(.horizontal, 15).contentShape(Rectangle())
+            }.buttonStyle(PrimaryStyle())
         }
-        .frame(width: 336)
-        .padding(.horizontal, 30)
-        .padding(.top, 34)
-        .padding(.bottom, 23)
-        .frame(width: 396, height: 548)
+        .padding(.horizontal, 24).padding(.top, 34).padding(.bottom, 22)
+        .frame(width: 432, height: 575)
         .background {
             let dark = appearance == .dark
             (dark ? Color(hex: 0x211b25) : Color(hex: 0xfdfcff))
                 .overlay(RadialGradient(colors: [Color(hex: 0xa18bff).opacity(dark ? 0.21 : 0.17), .clear],
-                                        center: .init(x: 0.46, y: 0.19), startRadius: 8, endRadius: 242))
+                                        center: .init(x: 0.25, y: 0), startRadius: 8, endRadius: 280))
         }
-        .tint(accent)
+        .tint(highlight)
+        .onAppear { if model.error != nil || model.workspace != nil { slack = true } }
+        .onChange(of: model.error) { if $0 != nil { slack = true } }
+        .onChange(of: model.uncertain) { if $0 { slack = true } }
+        .onChange(of: model.workspace) { _ in slack = true }
         .alert("Delete local Slack data?", isPresented: $model.confirmErase) {
             Button("Cancel", role: .cancel) {}
             Button("Delete Local Data", role: .destructive) { model.eraseLocalData() }
@@ -76,34 +98,60 @@ struct Panel: View {
         return recaps.enabled ? "Tracking on" : "Set up"
     }
 
+    private var sourceList: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Choose players for recaps and Slack. If several play at once, the first active player below wins.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 0) {
+                ForEach(sources.all) { source in
+                    if source.id != sources.all.first?.id { Divider() }
+                    HStack(spacing: 11) {
+                        Image(systemName: source.symbol).font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(highlight).frame(width: 35, height: 35)
+                            .background(highlight.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(source.name).font(.system(size: 14, weight: .semibold))
+                            if let url = source.settingsURL {
+                                Link(source.detail + " ↗", destination: url)
+                                    .help("Open permission settings").font(.caption)
+                            } else { Text(source.detail).font(.caption).foregroundStyle(.secondary) }
+                        }
+                        Spacer()
+                        Toggle(source.name, isOn: Binding(get: { sources.enabled.contains(source.id) },
+                            set: { sources.setEnabled($0, for: source.id) })).labelsHidden().toggleStyle(.switch)
+                    }.padding(.vertical, 12)
+                }
+            }
+            .padding(.horizontal, 14)
+            .background(.background.opacity(0.75), in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.primary.opacity(0.09)))
+            Text(sources.enabled.isEmpty ? "Select a player to resume tracking or sync." :
+                 model.started && model.choices.active ? "Slack sync is on. New sources can change your profile. With artwork on, Apple may receive episode titles." :
+                 "Choose what goes on your profile in Slack. Turn on history in Listening Recap.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }.padding(.horizontal, 2)
+    }
+
     private var welcome: some View {
-        VStack(spacing: 0) {
-            let compact = model.error != nil || model.notice != nil
-            Sorbet(size: compact ? 182 : 228)
-                .frame(height: compact ? 146 : 186)
-            Text(model.reconnect ? "Reconnect Slack" : "Now Playing")
-                .font(.system(size: 31, weight: .bold, design: .rounded)).padding(.top, 6)
-            Text("Share Apple Music on Slack or create a daily listening recap on this Mac.")
-                .font(.system(size: 16)).lineSpacing(3).foregroundStyle(.secondary)
-                .multilineTextAlignment(.center).frame(width: 300).fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 9)
-        }
+        VStack(spacing: 10) {
+            Text(model.reconnect ? "Reconnect Slack" : "Share what’s playing")
+                .font(.system(size: 21, weight: .bold, design: .rounded))
+            Text("Connect one workspace to show the title, artwork or both on your profile. Your existing status takes priority.")
+                .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }.padding(.vertical, 10)
     }
 
     private var settings: some View {
         VStack(spacing: 0) {
-            Sorbet(size: 116).frame(width: 130, height: 89)
-            Text(model.started ? "Now Playing" : "What would you like to share?")
-                .font(.system(size: 22, weight: .bold, design: .rounded))
-                .padding(.top, 7)
             HStack(spacing: 6) {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                 Text("Connected to \(model.workspace ?? "Slack")").lineLimit(1)
             }.font(.system(size: 13)).foregroundStyle(.secondary).padding(.top, 5)
             VStack(spacing: 14) {
-                row("music.note", "Song title", "Show in your Slack status", \.title)
+                row("music.note", "Track title", "Show in your Slack status", \.title)
                 Divider()
-                row("person.crop.square", "Album artwork", "Use as your Slack profile photo", \.art)
+                row("person.crop.square", "Cover artwork", "Use as your Slack profile photo", \.art)
             }
             .padding(.vertical, 15).padding(.horizontal, 14)
             .background(.background.opacity(0.68), in: RoundedRectangle(cornerRadius: 15))
@@ -120,7 +168,7 @@ struct Panel: View {
                         .padding(.top, model.song == nil ? 16 : 3)
                 } else {
                     Text(model.choices.art
-                         ? "Your photo stays visible until this Mac restores it. Only share artwork you have permission to use."
+                         ? "Your photo stays visible until this Mac restores it. Apple may receive song or episode titles for cover searches. Share only artwork you can use."
                          : "Now Playing respects your existing Slack status and clears the song when playback stops.")
                         .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true).padding(.top, 14)
@@ -198,11 +246,11 @@ struct Panel: View {
             }
             .buttonStyle(.plain).foregroundStyle(.secondary).font(.system(size: 13, weight: .medium))
             .padding(.top, 11).disabled(model.busy)
-            .alert("Use album art as your Slack photo?", isPresented: $model.confirmArt) {
+            .alert("Use cover art as your Slack photo?", isPresented: $model.confirmArt) {
                 Button("Cancel", role: .cancel) {}
                 Button("Enable Artwork") { var next = model.choices; next.art = true; model.apply(next) }
             } message: {
-                Text("Your photo stays visible until this Mac restores it. Only share artwork you have permission to use.")
+                Text("Your photo stays visible until this Mac restores it. Apple may receive song or episode titles for cover searches. Share only artwork you can use.")
             }
         }
     }
@@ -214,7 +262,7 @@ private struct PrimaryStyle: ButtonStyle {
         configuration.label
             .font(.system(size: 16, weight: .semibold))
             .foregroundStyle(.white)
-            .frame(maxWidth: .infinity).frame(height: 46)
+            .frame(maxWidth: .infinity).frame(height: 56)
             .background(LinearGradient(colors: [Color(hex: 0x54214c), Color(hex: 0x371933)],
                                        startPoint: .top, endPoint: .bottom),
                         in: RoundedRectangle(cornerRadius: 13, style: .continuous))
