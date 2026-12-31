@@ -16,7 +16,7 @@ check_launch() {
     local app="$1"
     codesign --verify --deep --strict --all-architectures "$app"
     [[ ! -e "$app/Contents/Resources/Captions" ]]
-    lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/NowPlaying"
+    lipo "$app/Contents/MacOS/NowPlaying" -verify_arch arm64 x86_64
     "$app/Contents/MacOS/NowPlaying" -SUEnableAutomaticChecks NO -SUAutomaticallyUpdate NO &
     local pid=$!
     sleep 6

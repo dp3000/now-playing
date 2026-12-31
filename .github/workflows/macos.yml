@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-15]
+        os: [macos-26-intel, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -26,7 +26,7 @@ jobs:
       - name: Run native Swift checks without a model
         run: |
           uname -m
-          ./test.sh
+          zsh -x ./test.sh
       - name: Build universal app and installers
         run: ./build.sh
       - name: Check fresh install and upgrade on a disposable Mac
