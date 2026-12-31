@@ -46,6 +46,13 @@ func checkRecaps() async throws {
     }
     check(midnight.plays.map(\.day) == ["2026-12-29"] && midnight.plays.first?.seconds == 35,
           "Midnight doesn't split a listen or change its start day")
+    var transition = ListeningHistory()
+    transition.observe(playback(30, duration: 60), at: midnightStart.addingTimeInterval(-30), calendar: calendar)
+    transition.observe(playback(50, duration: 60), at: midnightStart.addingTimeInterval(-10), calendar: calendar)
+    transition.observe(playback(10, "Next", duration: 20), at: midnightStart.addingTimeInterval(10), calendar: calendar)
+    check(transition.plays.map(\.day) == ["2026-12-29", "2026-12-30"] &&
+          transition.plays.map(\.shareBoundary) == [midnightStart, midnightStart.addingTimeInterval(10)],
+          "Sharing yesterday keeps today's play even if both qualified on the same poll")
     var stream = ListeningHistory()
     let radio = Playback(title: "Station", artist: "", album: "", position: nil, duration: nil, playing: true)
     for elapsed in [0, 15, 30] {

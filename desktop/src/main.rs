@@ -71,6 +71,12 @@ impl Draft {
     }
 }
 
+#[derive(Clone, Copy)]
+enum StorageError {
+    Startup(&'static str),
+    Save,
+}
+
 struct App {
     store: io::Result<Store>,
     history: History,
@@ -84,7 +90,7 @@ struct App {
     draft: Option<Draft>,
     destination: usize,
     notice: String,
-    storage_error: Option<String>,
+    storage_error: Option<StorageError>,
     player_error: bool,
     confirm_clear: bool,
 }
@@ -93,10 +99,12 @@ impl App {
     fn new(store: io::Result<Store>) -> Self {
         let loaded = store.as_ref().ok().map(Store::load);
         let storage_error = match &loaded {
-            None => Some(
-                "Can't access local history. Close any other Now Playing window and reopen.".into(),
-            ),
-            Some(Err(_)) => Some("Can't read local history. Clear it to start again.".into()),
+            None => Some(StorageError::Startup(
+                "Can't access local history. Close any other Now Playing window and reopen.",
+            )),
+            Some(Err(_)) => Some(StorageError::Startup(
+                "Can't read local history. Clear it to start again.",
+            )),
             _ => None,
         };
         Self {
@@ -129,9 +137,7 @@ impl App {
     fn persist(&mut self) {
         if let Ok(store) = &self.store {
             if store.save(&self.history).is_err() {
-                self.storage_error = Some(
-                    "Couldn't save local history. Tracking stopped. Check disk access.".into(),
-                );
+                self.storage_error = Some(StorageError::Save);
                 self.tracking = false;
                 self.reset_monitor();
             } else {
@@ -143,7 +149,7 @@ impl App {
     fn tick(&mut self, ctx: &egui::Context) {
         if Instant::now() >= self.next_prune {
             if self.history.prune(now()) {
-                self.draft = None;
+                // The editable draft is a snapshot independent of retained plays.
                 self.persist();
             }
             self.next_prune = Instant::now() + Duration::from_secs(60);
@@ -160,11 +166,13 @@ impl App {
             };
             self.pending = None;
             self.player_error = received.is_err();
-            if self
-                .monitor
-                .observe(now(), received.ok().flatten(), &mut self.history)
-            {
-                self.persist();
+            match received {
+                Err(()) => self.monitor.interrupted(),
+                Ok(sample) => {
+                    if self.monitor.observe(now(), sample, &mut self.history) {
+                        self.persist();
+                    }
+                }
             }
             self.next_poll = Instant::now() + Duration::from_secs(5);
         }
@@ -208,8 +216,21 @@ impl App {
                 ui.ctx().request_repaint();
             }
         });
-        if let Some(error) = &self.storage_error {
-            ui.colored_label(Color32::DARK_RED, error);
+        if let Some(error) = self.storage_error {
+            match error {
+                StorageError::Startup(message) => {
+                    ui.colored_label(Color32::DARK_RED, message);
+                }
+                StorageError::Save => {
+                    ui.colored_label(
+                        Color32::DARK_RED,
+                        "Couldn't save local history. Tracking stopped. Check disk access.",
+                    );
+                    if ui.button("Retry save").clicked() {
+                        self.persist();
+                    }
+                }
+            }
         } else if self.player_error {
             ui.label("Can't read the player. Check media permissions. Retrying…");
         } else if let Some(s) = self.monitor.current() {
@@ -466,6 +487,28 @@ mod tests {
         }
         app.draft = Some(Draft::new(ctx, app.history.recap(31, 0).unwrap()));
         (dir, app)
+    }
+
+    #[test]
+    fn retry_saves_in_memory_history_and_pruning_keeps_draft_edits() {
+        let ctx = egui::Context::default();
+        let (dir, mut app) = fixture(&ctx);
+        let path = dir.path().join("history.json");
+        std::fs::create_dir(&path).unwrap();
+        app.tracking = true;
+        app.persist();
+        assert!(matches!(app.storage_error, Some(StorageError::Save)));
+        assert!(!app.tracking);
+        std::fs::remove_dir(&path).unwrap();
+        app.persist();
+        assert!(app.storage_error.is_none());
+        let saved = app.store.as_ref().unwrap().load().unwrap();
+        assert_eq!(saved.recap(31, 0).unwrap().plays, 1);
+
+        app.draft.as_mut().unwrap().recap.caption = "Edited".into();
+        app.tick(&ctx);
+        assert!(app.history.recap(31, 0).is_none());
+        assert_eq!(app.draft.unwrap().recap.caption, "Edited");
     }
 
     #[test]

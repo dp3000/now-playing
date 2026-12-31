@@ -24,6 +24,7 @@ pub struct Monitor {
     last: Option<(u64, Sample)>,
     seconds: u64,
     qualified: bool,
+    interrupted: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -37,6 +38,9 @@ struct Play {
 pub struct History {
     plays: Vec<Play>,
     shared_through: u64,
+    // Earlier files treated the entire snapshot second as shared.
+    #[serde(default)]
+    shared_in_second: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -48,6 +52,7 @@ pub struct Recap {
     pub duration: String,
     pub top: String,
     through: u64,
+    in_second: usize,
 }
 
 impl Monitor {
@@ -55,9 +60,16 @@ impl Monitor {
         self.last.as_ref().map(|(_, sample)| sample)
     }
 
+    // A failed read is not evidence of a stop. Retain the play, but do not
+    // count time across an interval where playback could not be observed.
+    pub fn interrupted(&mut self) {
+        self.interrupted = true;
+    }
+
     // Credit observed wall time only. At a same-player transition, a timeline near
     // the end and the new position can account for the last few seconds of a play.
     pub fn observe(&mut self, now: u64, sample: Option<Sample>, history: &mut History) -> bool {
+        let interrupted = std::mem::take(&mut self.interrupted);
         let prior = self.last.take();
         self.last = sample.map(|value| (now, value));
         let Some((at, old)) = prior else { return false };
@@ -87,7 +99,7 @@ impl Monitor {
         let changed = old.track != next.track || replay;
         let mut credit = 0;
         let mut carry = 0;
-        if old.playing && next.playing {
+        if !interrupted && old.playing && next.playing {
             if !changed {
                 credit = elapsed;
             } else if let (Some(left), Some(position)) = (remaining, next.position)
@@ -153,16 +165,22 @@ impl History {
     }
 
     pub fn mark_shared(&mut self, recap: &Recap) {
-        self.shared_through = self.shared_through.max(recap.through);
+        if recap.through > self.shared_through {
+            self.shared_through = recap.through;
+            self.shared_in_second = Some(recap.in_second);
+        } else if recap.through == self.shared_through
+            && let Some(count) = &mut self.shared_in_second
+        {
+            *count = (*count).max(recap.in_second);
+        }
     }
 
     /// Zero hours means since the last confirmed share, within retention.
     pub fn recap(&self, now: u64, hours: u64) -> Option<Recap> {
-        let cutoff = if hours == 0 {
-            self.shared_through.max(now.saturating_sub(7 * DAY))
-        } else {
-            now.saturating_sub(hours.min(168) * 3600)
-        };
+        let window = if hours == 0 { 168 } else { hours.min(168) };
+        let cutoff = now.saturating_sub(window * 3600);
+        let mut shared_left = self.shared_in_second.unwrap_or(usize::MAX);
+        let mut in_second = 0;
         let mut plays = 0;
         let mut seconds = 0;
         let mut ranks = HashMap::new();
@@ -171,6 +189,20 @@ impl History {
             .iter()
             .filter(|p| p.qualified_at > cutoff && p.qualified_at <= now)
         {
+            // Plays are appended in qualification order. A later poll may
+            // append to the same second after the snapshot was generated.
+            if play.qualified_at == now {
+                in_second += 1;
+            }
+            if hours == 0 {
+                if play.qualified_at < self.shared_through {
+                    continue;
+                }
+                if play.qualified_at == self.shared_through && shared_left > 0 {
+                    shared_left -= 1;
+                    continue;
+                }
+            }
             let artist = &play.track.artist;
             let entry = ranks
                 .entry(artist.to_lowercase())
@@ -216,6 +248,7 @@ impl History {
             top: (*top).clone(),
             caption,
             through: now,
+            in_second,
         })
     }
 }
@@ -255,6 +288,42 @@ mod tests {
         assert_eq!(h.plays.len(), 1);
         assert_eq!(h.plays[0].seconds, 40);
         assert_eq!(h.plays[0].track.player, "Other");
+    }
+
+    #[test]
+    fn failed_poll_keeps_the_play_without_crediting_the_gap() {
+        let (mut m, mut h) = (Monitor::default(), History::default());
+        for t in [0, 10, 20, 30] {
+            m.observe(t, Some(track("First")), &mut h);
+        }
+        m.interrupted();
+        for t in [40, 50, 60, 70] {
+            m.observe(t, Some(track("First")), &mut h);
+        }
+        assert_eq!(h.plays.len(), 1);
+        assert_eq!(h.plays[0].seconds, 60);
+        m.observe(75, None, &mut h);
+        assert!(m.current().is_none());
+    }
+
+    #[test]
+    fn same_second_qualifications_survive_share_and_reload() {
+        let mut h = History::default();
+        let add = |h: &mut History, name| {
+            h.credit(&track(name), 30, &mut Monitor::default(), 30);
+        };
+        add(&mut h, "First");
+        let draft = h.recap(30, 0).unwrap();
+        add(&mut h, "Second");
+        h.mark_shared(&draft);
+        let mut h: History = serde_json::from_str(&serde_json::to_string(&h).unwrap()).unwrap();
+        let next = h.recap(30, 0).unwrap();
+        assert_eq!(next.plays, 1);
+        assert_eq!(next.top, "Second");
+        h.mark_shared(&next);
+        h.mark_shared(&draft);
+        assert!(h.recap(31, 0).is_none());
+        assert_eq!(h.recap(31, 24).unwrap().plays, 2);
     }
 
     #[test]

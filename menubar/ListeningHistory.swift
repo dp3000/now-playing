@@ -133,7 +133,11 @@ struct ListeningHistory: Codable {
             let wasQualified = active.qualified
             active.listen.seconds += credit
             if same, !replay, let next { active.sample = next }
-            if !wasQualified && active.qualified { active.listen.qualifiedAt = now }
+            if !wasQualified && active.qualified {
+                // A single poll can qualify both plays on different recap days.
+                // Stop the outgoing share boundary where the next play began.
+                active.listen.qualifiedAt = now.addingTimeInterval(-newPlaySeconds)
+            }
             current = active
             if !same || replay { finish() }
         }

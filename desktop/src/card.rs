@@ -74,7 +74,7 @@ pub fn render(recap: &Recap) -> RgbImage {
     if recap.top.chars().all(|c| has_glyphs.glyph_id(c).0 != 0) {
         line(&mut img, 995., 90., &recap.top, WHITE);
     } else {
-        line(&mut img, 995., 72., "See caption", WHITE);
+        line(&mut img, 995., 72., "Name unavailable", WHITE);
     }
     img
 }

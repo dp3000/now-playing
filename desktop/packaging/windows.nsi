@@ -64,8 +64,14 @@ SectionEnd
 
 Section "Uninstall"
   SetShellVarContext current
-  Delete "$SMPROGRAMS\Now Playing.lnk"
+  ClearErrors
   Delete "$INSTDIR\now-playing.exe"
+  IfErrors 0 removed
+    MessageBox MB_ICONSTOP "Could not remove Now Playing. Close the app and try again." /SD IDOK
+    SetErrorLevel 1
+    Abort
+  removed:
+  Delete "$SMPROGRAMS\Now Playing.lnk"
   Delete "$INSTDIR\Now-Playing-LICENSE.txt"
   Delete "$INSTDIR\Now-Playing-README.md"
   Delete "$INSTDIR\Now-Playing-notices.txt"

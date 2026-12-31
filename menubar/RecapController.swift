@@ -54,11 +54,12 @@ final class RecapController: ObservableObject {
         guard poll == nil else { return }
         poll = Task {
             let result: Result<Playback?, Error>
-            do { result = .success(try await PlaybackSources.shared.playback()) }
+            var warning: String?
+            do { result = .success(try await PlaybackSources.shared.playback { warning = $0.localizedDescription }) }
             catch { result = .failure(error) }
             guard !Task.isCancelled else { return }
             poll = nil
-            tick { try result.get() }
+            tick(sourceWarning: warning) { try result.get() }
         }
     }
 
@@ -91,7 +92,7 @@ final class RecapController: ObservableObject {
     }
 
     func tick(now: Date = Date(), calendar: Calendar = Calendar(identifier: .gregorian),
-              sample: @MainActor () throws -> Playback?) {
+              sourceWarning: String? = nil, sample: @MainActor () throws -> Playback?) {
         guard failure == nil else { return }
         let today = RecapDate.key(now, in: calendar)
         let cutoff = RecapDate.cutoff(now, in: calendar)
@@ -114,7 +115,7 @@ final class RecapController: ObservableObject {
                 do {
                     let playback = try sample()
                     if history?.observe(playback, at: now, calendar: calendar) == true { dirty = true }
-                    if musicError != nil { musicError = nil }
+                    if musicError != sourceWarning { musicError = sourceWarning }
                 } catch {
                     suspend()
                     musicError = error.localizedDescription

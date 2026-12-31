@@ -174,6 +174,26 @@ private func checkInterruptions(defaults: UserDefaults, sample: Playback) async 
     _ = try await sources.playback()
     current = paused(sample.title)
     check(try await sources.playback()?.sourceID == Spotify.id, "Simultaneous pauses retain the most recent active player")
+
+    var deniedPodcasts = Podcasts.source
+    deniedPodcasts.read = { throw Problem("Denied") }
+    deniedPodcasts.requestAccess = nil
+    let partial = PlaybackSources(all: [spotify, deniedPodcasts], defaults: defaults)
+    partial.setEnabled(true, for: Podcasts.id)
+    var pausedHistory = ListeningHistory()
+    let began = Date()
+    for seconds in [0.0, 20, 30] {
+        current = Playback(title: "Song", artist: "Band", album: "", position: seconds, duration: 180,
+                           playing: seconds < 30)
+        var warning: String?
+        let reading = try await partial.playback { warning = $0.localizedDescription }
+        pausedHistory.observe(reading, at: began.addingTimeInterval(seconds), calendar: .current)
+        if seconds == 30 {
+            check(warning == "Denied" && pausedHistory.plays.first?.seconds == 30,
+                  "A healthy player's final pause qualifies despite another player's permission error")
+        }
+    }
+    await mustFail({ _ = try await partial.playing() }, "Slack still receives the source error on pause")
     check(try await sources.playing() == nil, "No paused player is shared with Slack")
 
     let start = Date(timeIntervalSince1970: 1_800_000_000)

@@ -160,6 +160,7 @@ pub fn poll(source: Source) -> Result<Option<Sample>, Box<dyn std::error::Error>
 
 #[cfg(windows)]
 pub fn poll(source: Source) -> Result<Option<Sample>, Box<dyn std::error::Error>> {
+    use std::{sync::mpsc, time::Duration};
     use windows::{
         Media::Control::{
             GlobalSystemMediaTransportControlsSessionManager as Manager,
@@ -176,13 +177,27 @@ pub fn poll(source: Source) -> Result<Option<Sample>, Box<dyn std::error::Error>
     }
     unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
     let _apartment = Apartment;
+    // WinRT cancellation is best effort. A late completion only sees its own
+    // dropped receiver, so a stalled player cannot block the next session.
+    macro_rules! wait_for_media {
+        ($request:expr) => {{
+            let request = $request;
+            let (tx, rx) = mpsc::channel();
+            request.when(move |result| {
+                let _ = tx.send(result);
+            })?;
+            rx.recv_timeout(Duration::from_secs(2)).inspect_err(|_| {
+                let _ = request.Cancel();
+            })??
+        }};
+    }
     let mut paused = None;
     let mut failed = false;
-    let manager = Manager::RequestAsync()?.join()?;
+    let manager = wait_for_media!(Manager::RequestAsync()?);
     let sessions = manager.GetSessions()?;
     for i in 0..sessions.Size()? {
         // One disappearing or inaccessible session should not mask the next player.
-        let read = || -> windows::core::Result<Option<Sample>> {
+        let read = || -> Result<Option<Sample>, Box<dyn std::error::Error>> {
             let session = sessions.GetAt(i)?;
             let id = session.SourceAppUserModelId()?.to_string_lossy();
             if !source.matches(&id) {
@@ -192,7 +207,7 @@ pub fn poll(source: Source) -> Result<Option<Sample>, Box<dyn std::error::Error>
             if status != Status::Playing && status != Status::Paused {
                 return Ok(None);
             }
-            let meta = session.TryGetMediaPropertiesAsync()?.join()?;
+            let meta = wait_for_media!(session.TryGetMediaPropertiesAsync()?);
             let timeline = session.GetTimelineProperties().ok();
             let seconds = |ticks| u64::try_from(ticks).ok().map(|n| n / 10_000_000);
             let duration = timeline

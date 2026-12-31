@@ -51,7 +51,7 @@ final class PlaybackSources: ObservableObject {
 
     /// One active player wins. A paused or unreadable app must not hide the
     /// next one. Retain paused state when idle, so rejoins don't split a play.
-    func playback() async throws -> Playback? {
+    func playback(onPartialFailure: ((Error) -> Void)? = nil) async throws -> Playback? {
         let version = revision
         var paused: Playback?
         var failure: Error?
@@ -75,7 +75,13 @@ final class PlaybackSources: ObservableObject {
             }
         }
         guard version == revision else { throw CancellationError() }
-        if let failure { throw failure }
+        if let failure {
+            // History can use the last player's pause while displaying the other
+            // player's error. Slack still needs a failed read to restore promptly.
+            guard let paused, paused.sourceID == lastActiveID || lastActiveID == nil,
+                  let onPartialFailure else { throw failure }
+            onPartialFailure(failure)
+        }
         return paused
     }
 
